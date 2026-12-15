@@ -12,6 +12,7 @@ mod nncs;
 mod npln;
 mod presence;
 mod pokemon_sword;
+mod pokemon_sword_modes;
 mod scsi;
 mod sni_router;
 
