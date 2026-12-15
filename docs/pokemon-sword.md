@@ -69,3 +69,28 @@ Without those captures, implementing guessed Sword-specific method numbers or pa
 - [ ] Implement/validate the Sword Pia session and trade application flow end to end.
 
 Until the unchecked items pass, this is an integration scaffold, not working Sword online multiplayer. Do not use modified saves, injected Pokémon, or gameplay cheats in online tests.
+
+
+## Sword online game-mode implementation
+
+Rustendo now includes `crates/rustendo/src/pokemon_sword_modes.rs`, a tested game-mode lobby policy/state layer for:
+
+- **Link Battles:** Single and Double use two human seats; Multi uses four. Link-code matching, duplicate/capacity checks, readiness, and host-only start are enforced. Unlike cooperative modes, Link Battles cannot be started with computer-partner fill.
+- **Max Raid Battles:** four seats, host readiness/start, optional support-partner fill for unoccupied seats, and a host-controlled completion transition.
+- **Dynamax Adventures:** four seats, optional computer-partner fill, and a four-step expedition lifecycle (three route encounters followed by the legendary encounter).
+
+The module records the publicly documented local Pia/LDN values for context: Pia v4, Max Raid local scene 60006, Dynamax Adventure local scene 50000, and holder IDs 7000/8000. **These are local-wireless values, not verified NEX online matchmaking IDs.** The module is an in-process policy/state machine; it does not yet parse or emit Sword's Pia protobuf messages, provide NEX online matchmaking handlers for these modes, run Pokémon battle simulation, select raid/adventure encounter data, or implement retail host migration.
+
+Public protocol notes describe Max Raid lobby messages on reliable Pia 0x80 and battle traffic on 0x7C; Dynamax Adventures use holder 7000 for the lobby and 8000 between encounters. The available public reverse-engineering reference explicitly lists Sword/Shield Link Battle protocol support as unimplemented. Accordingly, the new tests validate Rustendo's roster and lifecycle rules only, not a real Switch client handshake or end-to-end mode.
+
+### Validation checklist
+
+- [x] Add distinct mode policy for Link Battle Single/Double/Multi, Max Raid, and Dynamax Adventure.
+- [x] Enforce room capacities, link-code equality, duplicate rejection, readiness, and host authorization.
+- [x] Add support-partner fill for raid/adventure sessions only.
+- [x] Add unit tests for the above policy and lifecycle transitions.
+- [ ] Implement Sword-specific NEX matchmaking request/response layouts from online captures.
+- [ ] Implement Pia v4 discovery, session establishment, reliable message routing, and host migration.
+- [ ] Implement/validate Max Raid and Dynamax Adventure protobuf holders and battle stream against retail clients.
+- [ ] Reverse-engineer and validate Link Battle online protocol.
+- [ ] Run two- and four-client end-to-end tests on Sword 1.3.2.
