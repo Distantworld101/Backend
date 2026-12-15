@@ -118,3 +118,12 @@ built on Rustendo must be released under the AGPL-3.0 with its full source code,
 it is only run as a network service. We also ask, as a request and not a license condition, that
 Rustendo is never sold or put behind a paywall; see [LICENSE.md](LICENSE.md). Versions released
 before this change stay under MIT OR Apache-2.0.
+
+## Pokémon Sword (version 1.3.2)
+
+Rustendo includes an initial title profile selected with `NEX_GAME=pokemon-sword` (title ID
+`0100ABF008968000`). This selects metadata for the shared NEX services; it is not yet a
+claim of complete retail multiplayer compatibility. Sword-specific RMC/matchmaking payloads
+and end-to-end Link Trade behavior remain to be validated. See [docs/pokemon-sword.md](docs/pokemon-sword.md)
+for configuration and implementation status. The title-specific `NEX_ACCESS_KEY` must be
+provided as a protected runtime secret; it is not guessed or committed to source control.
