@@ -4,7 +4,7 @@
 //! Transport (`NEX_TRANSPORT`): `websocket` (default; Switch titles: PRUDP Lite over TLS
 //! WebSocket, needs `NEX_CERT_FILE`/`NEX_KEY_FILE`) or `udp` (PRUDP v1).
 //! One process per title, since each title has its own access key and secure server.
-//! `NEX_GAME=acnh` fills in Animal Crossing: New Horizons' access key and title id.
+//! `NEX_GAME=acnh` selects ACNH defaults; `NEX_GAME=pokemon-sword` selects Sword title metadata.
 
 use crate::{
     http::tls_acceptor,
@@ -113,6 +113,7 @@ fn preset(name: &str) -> Option<&'static str> {
     match (env("NEX_GAME", "").as_str(), name) {
         ("acnh", "NEX_ACCESS_KEY") => Some("v43a10em"),
         ("acnh", "NEX_TITLE_ID") => Some("01006F8002326000"),
+        ("pokemon-sword", "NEX_TITLE_ID") => Some(crate::pokemon_sword::TITLE_ID),
         _ => None,
     }
 }
