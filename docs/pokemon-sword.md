@@ -1,26 +1,26 @@
 # Pokémon Sword (version 1.3.2)
 
-This is the first Rustendo profile for Pokémon Sword. Retail application metadata:
+## Verified identity and protocol facts
 
-- Application title ID: `0100ABF008968000`
-- Target game version: `1.3.2`
-- Rustendo profile selector: `NEX_GAME=pokemon-sword`
+- Application title ID: `0100ABF008968000`.
+- Target retail update: `1.3.2`.
+- Rustendo profile selector: `NEX_GAME=pokemon-sword`.
+- Switch NEX uses PRUDP Lite over a TLS WebSocket. This is distinct from the peer-to-peer Pia protocol.
+- Sword/Shield use Pia protocol version 4 for the documented local-wireless Link Trade path.
 
-The profile currently selects the title ID for shared NEX configuration. It does **not** mean
-that Sword multiplayer is fully implemented or that a retail Switch can connect successfully.
-The shared NEX auth and secure transports are reusable foundations, but Sword's exact RMC
-method set, request/response layouts, matchmaking rules, session attributes, NAT behavior,
-and client endpoint configuration still need validation against lawful retail-client protocol
-captures and repeatable console tests. Do not assume the ACNH-specific layouts are compatible.
+## NEX access key and handshake status
 
-## Initial server configuration
+**The Sword NEX access key is not verified.** It is not the title ID, the Pia game key, or the LDN passphrase. NEX access keys are title-specific and are used by the transport's packet-signature/checksum machinery; they must be read from the relevant game's client configuration or confirmed from an authorized retail-client trace. No Sword NEX access key was found in the public Sword/Shield protocol references consulted for this implementation.
 
-Run one auth and one secure process for the Sword title, with the same title-specific values
-on both processes:
+Do not substitute ACNH's `v43a10em`, another game's key, or the Pia game key below. Rustendo intentionally requires `NEX_ACCESS_KEY` at runtime and does not commit a guessed value.
+
+The current shared NEX auth and secure implementations support PRUDP Lite/WebSocket and the ticket-granting flow, but their supported-function values and RMC behavior are currently based on existing generic/ACNH validation. They have **not** been verified against a Sword 1.3.2 client handshake. A successful Rustendo unit test with a synthetic client is not proof of retail Sword compatibility.
+
+Configure the title-specific value only as a protected runtime secret:
 
 ```sh
 NEX_GAME=pokemon-sword
-NEX_ACCESS_KEY='<title-specific key supplied by your authorized configuration>'
+NEX_ACCESS_KEY='<verified Sword NEX access key>'
 NEX_SECURE_KEY='<random secret of at least 16 characters>'
 NEX_SECURE_URL='wss://<your-host>:60001'
 NEX_TRANSPORT=websocket
@@ -28,25 +28,44 @@ NEX_CERT_FILE='data/certs/server.pem'
 NEX_KEY_FILE='data/certs/server.key'
 ```
 
-Start `rustendo nex-auth` on the auth listener and `rustendo nex-secure` on the secure
-listener, using the same environment values and the account service's signing key. Set
-`NEX_AUTH_LISTEN` / `NEX_SECURE_LISTEN` if the default ports are unsuitable. The server
-certificate must be trusted by the test client, and the game must be configured to reach the
-corresponding endpoints through an authorized redirect/configuration mechanism.
+Start `rustendo nex-auth` and `rustendo nex-secure` as separate processes with the same title-specific NEX access key, secure key, certificate configuration, and account signing-key environment. The game must be configured to reach these endpoints through an authorized endpoint-redirection/configuration mechanism.
 
-The Sword access key is intentionally **not** guessed, copied from another title, or committed
-to this repository. Supply it only through a protected runtime secret. The title ID is metadata;
-it is not an access key.
+## Do not confuse the Pia/LDN keys with NEX
 
-## Implementation status
+Public Sword/Shield reverse-engineering notes identify these values for the local-wireless path:
+
+- Pia game key: `p1frXqxmeCZWFv0X` (16 ASCII bytes).
+- LDN passphrase: `W3GoSMEn7RIIUQ89rzqBHGhGferRNb7K18ZBq2aNuj8Us9RO9Q9JYyGOZlLy8MYL` (64 bytes).
+- Link Trade local-communication ID: `0x0100ABF008968000`.
+- Pia protocol version: `4`.
+
+These values are used by Pia/LDN local-wireless cryptography and discovery. They do **not** authenticate a client to the NEX auth or secure server and cannot be used as `NEX_ACCESS_KEY`. Rustendo does not yet implement the Switch LDN radio/network layer.
+
+## Matchmaking and Link Trade
+
+The Rustendo NEX crate already contains generic MatchMaking/MatchmakeExtension handlers, session creation/joining, browse criteria, participant notifications, station registration, NAT traversal hooks, and simulated two-client unit tests. Those tests validate the server's internal session lifecycle; the crate itself marks several wire layouts and method numbers as not yet checked against a Switch capture. They do not validate Sword's exact requests.
+
+Public Sword/Shield Link Trade documentation describes the game-level Pia flow after two stations are associated: exchange 3456-byte player snapshots using protocol `0x84`; acknowledge fragments and transfers; then exchange trade RPCs, offers, readiness, acceptances, and the confirmation ladder. This game-level protocol is separate from NEX matchmaking. The documented local trade session uses scene `60001`, a two-player capacity, and application version `7`; those local-wireless values must not be assumed to be NEX MatchmakeSession fields without a retail online trace.
+
+### Required evidence before implementing Sword-specific RMC handlers
+
+1. A Sword 1.3.2 client trace showing the auth WebSocket handshake, SYN/CONNECT exchange, ticket request, and secure-server CONNECT. Redact bearer/id tokens, tickets, session keys, account IDs, and personal station addresses before sharing.
+2. A trace of both clients creating/searching/joining a Link Trade, including RMC protocol ID, method ID, and parameter/response bytes. Remove authentication material and personal identifiers.
+3. The title-specific NEX access key confirmed from the authorized client configuration or a known-good handshake. Keep it in a secret manager or environment variable, never in Git.
+4. Two-client validation showing both clients receive the same gathering/session key, receive participant notifications, obtain the correct host station URL, complete NAT negotiation, and establish the Pia connection.
+5. A retail trade test confirming the snapshot exchange and trade state machine complete without corrupting either save.
+
+Without those captures, implementing guessed Sword-specific method numbers or payload layouts would risk a server that appears to match clients but fails at the Pia connection or trade screen.
+
+## Current implementation status
 
 - [x] Add a versioned Sword title profile and select its title ID with `NEX_GAME=pokemon-sword`.
-- [x] Reuse the existing generic NEX ticket-granting and secure transport entry points.
-- [ ] Verify the retail Sword 1.3.2 NEX access key and handshake parameters.
-- [ ] Capture and implement Sword-specific RMC/Pia calls and matchmaking payloads.
-- [ ] Validate Link Trade end-to-end between two independently authenticated clients.
-- [ ] Validate Link Battle, Surprise Trade, and Dynamax Adventure separately.
-- [ ] Verify presence, NAT traversal, reconnects, and error handling on retail hardware.
+- [x] Reuse the shared NEX auth and secure transport entry points.
+- [x] Confirm public Sword/Shield Pia/LDN protocol facts and distinguish them from NEX credentials.
+- [x] Confirm Rustendo has generic two-client matchmaking/session unit tests.
+- [ ] Verify the Sword 1.3.2 NEX access key and retail PRUDP Lite handshake.
+- [ ] Capture Sword-specific RMC matchmaking requests and responses.
+- [ ] Validate online Link Trade matchmaking and NAT traversal between two retail clients.
+- [ ] Implement/validate the Sword Pia session and trade application flow end to end.
 
-Until those checks pass, this is an integration scaffold, not a claim of working Sword online
-multiplayer. Never use modified saves, injected Pokémon, or gameplay cheats in online tests.
+Until the unchecked items pass, this is an integration scaffold, not working Sword online multiplayer. Do not use modified saves, injected Pokémon, or gameplay cheats in online tests.
