@@ -11,6 +11,7 @@ mod nex_secure;
 mod nncs;
 mod npln;
 mod presence;
+mod pokemon_sword;
 mod scsi;
 mod sni_router;
 
