@@ -134,7 +134,7 @@ impl SwordLobby {
     }
 
     pub fn join(&mut self, player_id: u64, name: impl Into<String>, code: Option<&str>) -> Result<(), LobbyError> {
-        if self.phase != LobbyPhase::Recruiting {
+        if !matches!(self.phase, LobbyPhase::Recruiting | LobbyPhase::ReadyCheck) {
             return Err(LobbyError::NotRecruiting);
         }
         if player_id == 0 {
@@ -285,6 +285,7 @@ mod tests {
         let mut room = lobby(GameMode::LinkBattle(LinkBattleFormat::Single));
         room.set_ready(1, true).unwrap();
         assert_eq!(room.start(1, false), Err(LobbyError::NotEnoughPlayers));
+        // A ready host must not freeze the lobby; a second player can still join.
         room.join(2, "guest", None).unwrap();
         room.set_ready(2, true).unwrap();
         assert_eq!(room.start(1, true), Err(LobbyError::WrongMode));
