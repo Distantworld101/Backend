@@ -37,8 +37,6 @@ struct State {
     info: Vec<u8>,
     seats: BTreeMap<u64, Seat>,
     next_id: u64,
-    session_key: [u8; 16],
-    network_id: u32,
 }
 
 fn compress_zeros(data: &[u8]) -> Vec<u8> {
@@ -261,7 +259,7 @@ pub async fn run() -> anyhow::Result<()> {
     let seed = u32::from_le_bytes(advertise.get(12..16).context("Sword advertisement missing session seed")?.try_into()?);
     let key = crate::pia4::session_key(pokemon_sword::PIA_GAME_KEY.as_bytes().try_into().expect("16-byte game key"), seed);
     let info = build_network_info(host_ip, host_mac, session_id, &advertise, scene, app_version)?;
-    let state = Arc::new(Mutex::new(State { info, seats: BTreeMap::new(), next_id: 0, session_key: key, network_id }));
+    let state = Arc::new(Mutex::new(State { info, seats: BTreeMap::new(), next_id: 0 }));
     let bind = std::env::var("LDN_BIND").unwrap_or_else(|_| "0.0.0.0".into());
     let udp = UdpSocket::bind((bind.as_str(), PORT)).await.context("bind LDN UDP discovery :11452")?;
     let tcp = TcpListener::bind((bind.as_str(), PORT)).await.context("bind LDN TCP association :11452")?;
