@@ -19,46 +19,53 @@ pub const SWSH_SYNC_MESSAGE_ID: u16 = 2_000;
 pub const DYNAMAX_ADVENTURE_LOBBY_HOLDER_ID: u16 = 7_000;
 pub const DYNAMAX_ADVENTURE_STAGE_HOLDER_ID: u16 = 8_000;
 
-/// Known Sword/Shield sync-framework message ids observed during the Pia ping handshake.
+/// Known Sword/Shield sync-framework message ids and protobuf field tags.
 pub const SYNC_PING_MESSAGE_ID:u32=97;
 pub const BLOCK_MESSAGE_ID:u32=60_000;
+pub const SYNC_MESSAGE_IDS:[u32;4]=[97,110,120,130];
 
-/// Produces only the byte-exact, documented framework handshake answers. Other game payloads
-/// are intentionally left for peer relay or a title-specific handler with a captured schema.
-pub fn sync_handshake_responses(protocol:u8,port:u32,payload:&[u8])->Vec<(u8,u32,Vec<u8>)> {
-    if payload.len()<6 { return Vec::new(); }
-    let id=u32::from_le_bytes(payload[..4].try_into().unwrap());
-    let body=&payload[4..];
-    let make=|message_id:u32,body:&[u8]| {
-        let mut out=message_id.to_le_bytes().to_vec();
-        out.extend_from_slice(body);
+#[derive(Clone,Debug,Default)]
+pub struct SyncPingRound {
+    pub got_ping:bool,
+    pub got_reply:bool,
+    pub sent_synced:bool,
+    pub done:bool,
+}
+
+impl SyncPingRound {
+    /// Host-side state machine measured for the four sync holders (Sword/Shield Link Trade).
+    pub fn feed(&mut self,message_id:u32,body:&[u8])->Vec<(u8,u32,Vec<u8>)> {
+        let make=|id:u32,body:&[u8]| {
+            let mut out=id.to_le_bytes().to_vec();
+            out.extend_from_slice(body);
+            out
+        };
+        let ping=b"\x0a\x00";
+        let reply=b"\x12\x00";
+        let synced=b"\x1a\x00";
+        let mut out=Vec::new();
+        if body==ping {
+            if !self.got_reply { out.push((0x7c,0,make(message_id,ping))); }
+            self.got_ping=true;
+            out.push((0x7c,0,make(message_id,reply)));
+        } else if body==reply {
+            self.got_reply=true;
+        } else if body==synced {
+            self.done=true;
+        } else {
+            return out;
+        }
+        if self.got_reply && self.got_ping && !self.sent_synced {
+            out.push((0x7c,0,make(message_id,synced)));
+            self.sent_synced=true;
+        }
+        if message_id==SYNC_PING_MESSAGE_ID && self.done {
+            // The host opens the block holder after SyncPing completes.
+            out.push((0x7c,0,make(BLOCK_MESSAGE_ID,ping)));
+            out.push((0x80,0,make(BLOCK_MESSAGE_ID,b"\x12\x02\x08\x01")));
+        }
         out
-    };
-    if protocol!=0x7c || port!=0 { return Vec::new(); }
-    let ping=b"\x0a\x00";
-    let reply=b"\x12\x00";
-    let synced=b"\x1a\x00";
-    let mut out=Vec::new();
-    if id==97 && body==ping {
-        out.push((0x7c,0,make(97,reply)));
-        out.push((0x7c,0,make(97,ping)));
-    } else if id==97 && body==synced {
-        out.push((0x7c,0,make(97,synced)));
-        // BlockDataHolder result{} on 0x7C and imReady{isReady:true} on 0x80.
-        out.push((0x7c,0,make(60_000,ping)));
-        out.push((0x80,0,make(60_000,b"\x12\x02\x08\x01")));
-    } else if (id==110 || id==120) && body==ping {
-        out.push((0x7c,0,make(id,ping)));
-    } else if (id==110 || id==120) && body==reply {
-        out.push((0x7c,0,make(id,reply)));
-        out.push((0x7c,0,make(id,synced)));
-    } else if id==130 && body==ping {
-        out.push((0x7c,0,make(130,ping)));
-        out.push((0x7c,0,make(130,reply)));
-    } else if id==130 && body==synced {
-        out.push((0x7c,0,make(130,synced)));
     }
-    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,18 +317,18 @@ mod tests {
     }
 
     #[test]
-    fn sync_framework_answers_match_observed_swsh_sequences() {
-        let ping=[97u32.to_le_bytes().as_slice(), b"\x0a\x00"].concat();
-        let answer=sync_handshake_responses(0x7c,0,&ping);
-        assert_eq!(answer.len(),2);
-        assert_eq!(answer[0].2,[97u32.to_le_bytes().as_slice(),b"\x12\x00"].concat());
-        let synced=[97u32.to_le_bytes().as_slice(),b"\x1a\x00"].concat();
-        let answer=sync_handshake_responses(0x7c,0,&synced);
-        assert_eq!(answer.len(),3);
-        assert_eq!(answer[1].2,[60_000u32.to_le_bytes().as_slice(),b"\x0a\x00"].concat());
-        assert_eq!(answer[2].0,0x80);
-        let ping110=[110u32.to_le_bytes().as_slice(),b"\x0a\x00"].concat();
-        assert_eq!(sync_handshake_responses(0x7c,0,&ping110)[0].2,ping110);
+    fn sync_round_completes_ping_and_opens_block_holder() {
+        let mut round=SyncPingRound::default();
+        let ping=round.feed(97,b"\x0a\x00");
+        assert_eq!(ping.len(),2); // our ping and ping reply
+        let reply=round.feed(97,b"\x12\x00");
+        assert_eq!(reply.len(),1); // ping synced
+        let done=round.feed(97,b"\x1a\x00");
+        assert_eq!(done.len(),2); // block result and broadcast imReady
+        assert_eq!(done[0].2,[60_000u32.to_le_bytes().as_slice(),b"\x0a\x00"].concat());
+        let mut holder=SyncPingRound::default();
+        assert_eq!(holder.feed(110,b"\x0a\x00").len(),2);
+        assert_eq!(holder.feed(110,b"\x12\x00").len(),1);
     }
 
 
