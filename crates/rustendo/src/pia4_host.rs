@@ -1,0 +1,276 @@
+//! Sword/Shield Pia v4 LDN station, local-session and mesh bootstrap.
+//! Reliable-window and game-specific protobuf handlers are deliberately separate follow-up work.
+use anyhow::{bail, Context};
+use std::{collections::BTreeMap, net::Ipv4Addr, time::{Duration, Instant}};
+use tokio::net::UdpSocket;
+
+const STATION_PROTOCOL:u8=0x14;
+const LOCAL_PROTOCOL:u8=0x24;
+const MESH_PROTOCOL:u8=0x18;
+const JOIN_REQUEST:u8=0x01;
+const CONNECTION_REQUEST:u8=0x01;
+const CONNECTION_RESPONSE:u8=0x02;
+const UPDATE_SESSION_ACK:u8=0x21;
+const PIA_PORT:u16=12345;
+
+#[derive(Clone)]
+struct Station {
+    ip:Ipv4Addr, mac:[u8;6], index:u8, constant:u64, variable:u32,
+    location:Option<Vec<u8>>, update_acked:u32, joined:bool,
+    last_mesh:Instant,
+}
+
+pub struct Pia4Host {
+    network_id:u32, session_key:[u8;16], host_ip:Ipv4Addr, host_mac:[u8;6],
+    host_constant:u64, host_variable:u32, service_variable:u32, local_network_id:u32,
+    host_location:Vec<u8>, stations:BTreeMap<Ipv4Addr,Station>,
+    sequence:u32, mesh_counter:u32, last_update:Instant, last_mesh:Instant,
+}
+
+fn constant_id(mac:[u8;6])->u64 {
+    ((mac[2] as u64)<<56)|((mac[4] as u64)<<48)|((mac[5] as u64)<<40)|
+    ((mac[3] as u64)<<32)|((mac[1] as u64)<<24)|((mac[0] as u64)<<16)
+}
+fn service_variable_id(mac:[u8;6])->u32 { crc32fast::hash(&mac) }
+fn random_u32()->u32 { crate::util::random_u64() as u32 }
+fn random_bytes<const N:usize>()->[u8;N] {
+    let mut out=[0u8;N]; let mut off=0;
+    while off<N { let b=crate::util::random_u64().to_le_bytes(); let n=(N-off).min(8); out[off..off+n].copy_from_slice(&b[..n]); off+=n; }
+    out
+}
+
+fn station_location(ip:Ipv4Addr,constant:u64,variable:u32,service:u32)->Vec<u8> {
+    // Sword's 0x14 station location: empty public route, private IPv4:12345, relay tuple,
+    // then constant/variable/service IDs and the local NAT capability bytes.
+    let mut out=Vec::with_capacity(40);
+    out.extend_from_slice(&[2,6]); out.extend_from_slice(&[0,0]);
+    out.extend_from_slice(&ip.octets()); out.extend_from_slice(&PIA_PORT.to_be_bytes());
+    out.extend_from_slice(&[0;6]);
+    out.extend_from_slice(&constant.to_be_bytes());
+    out.extend_from_slice(&variable.to_be_bytes());
+    out.extend_from_slice(&service.to_be_bytes());
+    out.extend_from_slice(&[0,0,0,1]);
+    out
+}
+
+fn parse_station_location(data:&[u8])->anyhow::Result<(usize,u64,u32)> {
+    if data.len()<2 { bail!("short Pia station location"); }
+    let a=data[0] as usize; let b=data[1] as usize;
+    let tail=2usize.checked_add(a).and_then(|v|v.checked_add(b)).context("bad station address lengths")?;
+    let size=tail+26;
+    if size>data.len() || a>18 || b>18 { bail!("invalid Pia station location size"); }
+    let constant=u64::from_be_bytes(data[tail+6..tail+14].try_into()?);
+    let variable=u32::from_be_bytes(data[tail+14..tail+18].try_into()?);
+    Ok((size,constant,variable))
+}
+
+fn ack(ack_id:u32)->Vec<u8> { let mut v=vec![5,0,0,0]; v.extend_from_slice(&ack_id.to_be_bytes()); v }
+fn last_ack_id(data:&[u8])->u32 { if data.len()<4 {0} else {u32::from_be_bytes(data[data.len()-4..].try_into().unwrap())} }
+
+fn connection_request(target_constant:u64,target_variable:u32,location:&[u8],nat_location:u8,ack_id:u32)->Vec<u8> {
+    let mut v=vec![CONNECTION_REQUEST,random_bytes::<1>()[0],9,1];
+    v.extend_from_slice(&target_constant.to_be_bytes());
+    v.extend_from_slice(&target_variable.to_be_bytes());
+    v.push(nat_location);
+    v.extend_from_slice(location);
+    v.extend_from_slice(&ack_id.to_be_bytes());
+    v
+}
+
+fn host_connection_response(joiner_constant:u64,joiner_variable:u32,ack_id:u32)->Vec<u8> {
+    let mut out=vec![0u8;840];
+    out[0..5].copy_from_slice(&[CONNECTION_RESPONSE,0,9,4,0]);
+    out[5..13].copy_from_slice(&joiner_constant.to_be_bytes());
+    out[13..17].copy_from_slice(&joiner_variable.to_be_bytes());
+    out[0x11..0x21].copy_from_slice(&random_bytes::<16>());
+    out[0x31..0x35].copy_from_slice(&random_bytes::<4>());
+    out[0x35..0x39].copy_from_slice(&[1,1,1,0x20]);
+    let name=b"Rustendo";
+    out[0x88]=1; out[0x89..0x89+name.len()].copy_from_slice(name);
+    out[0xb1..0xbc].copy_from_slice(&[0,1,0,1,1,2,1,1,0,0,0]);
+    out[0xbc..0xf0].copy_from_slice(&random_bytes::<52>());
+    let n=out.len(); out[n-4..].copy_from_slice(&ack_id.to_be_bytes());
+    out
+}
+
+fn station_entry(location:&[u8],index:u8)->Vec<u8> {
+    let mut out=vec![0u8;64];
+    let n=location.len().min(62); out[..n].copy_from_slice(&location[..n]); out[62]=index; out
+}
+
+impl Pia4Host {
+    pub fn new(network_id:u32,session_key:[u8;16],host_ip:Ipv4Addr,host_mac:[u8;6])->Self {
+        let host_constant=constant_id(host_mac);
+        let host_variable=random_u32();
+        let service_variable=service_variable_id(host_mac);
+        let local_network_id=random_u32();
+        let host_location=station_location(host_ip,host_constant,host_variable,service_variable);
+        Self {network_id,session_key,host_ip,host_mac,host_constant,host_variable,service_variable,
+            local_network_id,host_location,stations:BTreeMap::new(),sequence:1,mesh_counter:0,
+            last_update:Instant::now()-Duration::from_secs(1),last_mesh:Instant::now()}
+    }
+
+    pub fn seat(&mut self,ip:Ipv4Addr,mac:[u8;6],index:u8) {
+        let constant=constant_id(mac);
+        self.stations.insert(ip,Station{ip,mac,index,constant,variable:0,location:None,
+            update_acked:0,joined:false,last_mesh:Instant::now()-Duration::from_secs(3)});
+        self.sequence=self.sequence.wrapping_add(1);
+        tracing::info!(%ip,index,"Pia v4 station seated");
+    }
+    pub fn unseat(&mut self,ip:Ipv4Addr) {
+        if self.stations.remove(&ip).is_some() { self.sequence=self.sequence.wrapping_add(1); }
+    }
+
+    async fn send_message(&self,socket:&UdpSocket,ip:Ipv4Addr,protocol:u8,port:u32,
+                          destination:u64,flags:u8,payload:&[u8])->anyhow::Result<()> {
+        let message=crate::pia4::build_message(payload,protocol,port,destination,self.host_constant,flags)?;
+        let nonce=random_bytes::<8>();
+        let packet=crate::pia4::encrypt(&self.session_key,self.network_id,self.host_mac,nonce,&message)?;
+        socket.send_to(&packet,(ip,PIA_PORT)).await?;
+        Ok(())
+    }
+
+    fn local_update(&self)->Vec<u8> {
+        let mut out=vec![0u8;0x30];
+        out[0..4].copy_from_slice(&[1,0x11,73,0]);
+        out[0x0c..0x10].copy_from_slice(&self.sequence.to_le_bytes());
+        out[0x10..0x14].copy_from_slice(&self.local_network_id.to_le_bytes());
+        out[0x14..0x18].copy_from_slice(&self.host_variable.to_le_bytes());
+        out[0x18..0x1c].copy_from_slice(&self.service_variable.to_le_bytes());
+        out[0x20..0x28].copy_from_slice(&self.host_constant.to_le_bytes());
+        out[0x28]=1;
+        let mut nodes=Vec::new();
+        nodes.push((self.host_ip,0u8));
+        for st in self.stations.values() { nodes.push((st.ip,st.index)); }
+        nodes.sort_by_key(|(_,rank)|*rank);
+        for i in 0..8 {
+            if let Some((ip,rank))=nodes.get(i) {
+                out.extend_from_slice(&ip.octets());
+                out.extend_from_slice(&PIA_PORT.to_be_bytes());
+                out.extend_from_slice(&[0,0,*rank]);
+            } else {
+                out.extend_from_slice(&[0;8]); out.push(255);
+            }
+        }
+        out.push(0);
+        out
+    }
+
+    fn mesh_entries(&self)->Vec<(Vec<u8>,u8)> {
+        let mut entries=vec![(self.host_location.clone(),0)];
+        for st in self.stations.values().filter(|s|s.joined) {
+            if let Some(loc)=&st.location { entries.push((loc.clone(),st.index)); }
+        }
+        entries.sort_by_key(|(_,idx)|*idx);
+        entries
+    }
+
+    fn join_response(&self,joiner:u8,ack_id:u32)->Vec<u8> {
+        let entries=self.mesh_entries();
+        let mut out=vec![2,entries.len() as u8,0,joiner,1,0,entries.len() as u8,0,2,0,8,0];
+        out.extend_from_slice(&self.mesh_counter.to_be_bytes());
+        for (loc,index) in entries { out.extend_from_slice(&station_entry(&loc,index)); }
+        out.extend_from_slice(&ack_id.to_be_bytes());
+        out
+    }
+
+    fn update_mesh(&self)->Vec<u8> {
+        let entries=self.mesh_entries();
+        let mut out=vec![0x20,entries.len() as u8,0,0];
+        out.extend_from_slice(&self.mesh_counter.to_be_bytes());
+        out.extend_from_slice(&[1,0,entries.len() as u8,0]);
+        for (loc,index) in entries { out.extend_from_slice(&station_entry(&loc,index)); }
+        out.resize(12+8*64,0);
+        out
+    }
+
+    pub async fn tick(&mut self,socket:&UdpSocket)->anyhow::Result<()> {
+        let now=Instant::now();
+        if !self.stations.is_empty() && now.duration_since(self.last_update)>=Duration::from_millis(100)
+            && self.stations.values().any(|s|s.update_acked<self.sequence) {
+            let payload=self.local_update();
+            let ips:Vec<Ipv4Addr>=self.stations.keys().copied().collect();
+            for ip in ips { self.send_message(socket,ip,LOCAL_PROTOCOL,0,0,0x09,&payload).await?; }
+            self.last_update=now;
+        }
+        if now.duration_since(self.last_mesh)>=Duration::from_secs(2) {
+            let updates:Vec<(Ipv4Addr,u8)>=self.stations.values().filter(|s|s.joined)
+                .map(|s|(s.ip,s.index)).collect();
+            let payload=self.update_mesh();
+            for (ip,index) in updates {
+                self.send_message(socket,ip,MESH_PROTOCOL,1,1u64<<index,0x01,&payload).await?;
+            }
+            self.last_mesh=now;
+        }
+        Ok(())
+    }
+
+    pub async fn on_datagram(&mut self,socket:&UdpSocket,data:&[u8],src_ip:Ipv4Addr)->anyhow::Result<()> {
+        let Some(station)=self.stations.get(&src_ip) else { return Ok(()); };
+        let mac=station.mac;
+        let index=station.index;
+        let constant=station.constant;
+        let plain=match crate::pia4::decrypt(data,&self.session_key,self.network_id,mac) {
+            Ok(p)=>p, Err(e)=>{tracing::trace!(%src_ip,error=%e,"unauthenticated Pia datagram");return Ok(());}
+        };
+        let messages=crate::pia4::parse_messages(&plain)?;
+        for m in messages {
+            match m.protocol {
+                LOCAL_PROTOCOL if m.payload.len()>=0x14 && m.payload[1]==UPDATE_SESSION_ACK => {
+                    let seq=u32::from_le_bytes(m.payload[0x0c..0x10].try_into()?);
+                    if let Some(st)=self.stations.get_mut(&src_ip) { st.update_acked=st.update_acked.max(seq); }
+                }
+                STATION_PROTOCOL => self.handle_station(socket,src_ip,index,constant,&m.payload).await?,
+                MESH_PROTOCOL if m.port==0 && m.payload.first()==Some(&JOIN_REQUEST) => {
+                    let ack_id=last_ack_id(&m.payload);
+                    self.send_message(socket,src_ip,STATION_PROTOCOL,0,0,0x01,&ack(ack_id)).await?;
+                    let response={
+                        let st=self.stations.get_mut(&src_ip).context("unknown Pia station")?;
+                        st.joined=true;
+                        self.mesh_counter=self.mesh_counter.wrapping_add(1);
+                        self.join_response(index,random_u32())
+                    };
+                    self.send_message(socket,src_ip,MESH_PROTOCOL,0,1u64<<index,0x01,&response).await?;
+                    tracing::info!(%src_ip,index,"Pia v4 mesh join accepted");
+                }
+                _=>tracing::trace!(%src_ip,protocol=m.protocol,port=m.port,"Pia v4 message received"),
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_station(&mut self,socket:&UdpSocket,ip:Ipv4Addr,index:u8,constant:u64,body:&[u8])->anyhow::Result<()> {
+        match body.first().copied() {
+            Some(CONNECTION_REQUEST) if body.len()>=21 => {
+                self.send_message(socket,ip,STATION_PROTOCOL,0,0,0x01,&ack(last_ack_id(body))).await?;
+                let target=u64::from_be_bytes(body[4..12].try_into()?);
+                if target!=self.host_constant { return Ok(()); }
+                let loc=&body[17..body.len()-4];
+                let (loc_size,joiner_constant,joiner_variable)=parse_station_location(loc)?;
+                let loc=loc[..loc_size].to_vec();
+                if let Some(st)=self.stations.get_mut(&ip) {
+                    st.variable=joiner_variable; st.location=Some(loc);
+                }
+                let ack_id=random_u32();
+                let request=connection_request(constant,joiner_variable,&self.host_location,body[1],ack_id);
+                self.send_message(socket,ip,STATION_PROTOCOL,0,0,0x01,&request).await?;
+                tracing::debug!(%ip,index,joiner_constant,joiner_variable,"Pia station connection request answered");
+            }
+            Some(CONNECTION_RESPONSE) => {
+                self.send_message(socket,ip,STATION_PROTOCOL,0,0,0x01,&ack(last_ack_id(body))).await?;
+                let (joiner_constant,joiner_variable)=self.stations.get(&ip)
+                    .map(|s|(s.constant,s.variable)).unwrap_or((constant,0));
+                let response=host_connection_response(joiner_constant,joiner_variable,random_u32());
+                self.send_message(socket,ip,STATION_PROTOCOL,0,0,0x01,&response).await?;
+                tracing::debug!(%ip,index,"Pia station connection accepted");
+            }
+            Some(5) => tracing::trace!(%ip,"Pia station ack received"),
+            Some(3) => {
+                self.send_message(socket,ip,STATION_PROTOCOL,0,0,0x01,&[4]).await?;
+                self.unseat(ip);
+            }
+            _=>{}
+        }
+        Ok(())
+    }
+}
