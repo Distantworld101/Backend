@@ -44,6 +44,7 @@ impl SyncPingRound {
         let reply=b"\x12\x00";
         let synced=b"\x1a\x00";
         let mut out=Vec::new();
+        let mut newly_done=false;
         if body==ping {
             if !self.got_reply { out.push((0x7c,0,make(message_id,ping))); }
             self.got_ping=true;
@@ -51,6 +52,7 @@ impl SyncPingRound {
         } else if body==reply {
             self.got_reply=true;
         } else if body==synced {
+            newly_done=!self.done;
             self.done=true;
         } else {
             return out;
@@ -59,7 +61,7 @@ impl SyncPingRound {
             out.push((0x7c,0,make(message_id,synced)));
             self.sent_synced=true;
         }
-        if message_id==SYNC_PING_MESSAGE_ID && self.done {
+        if message_id==SYNC_PING_MESSAGE_ID && newly_done {
             // The host opens the block holder after SyncPing completes.
             out.push((0x7c,0,make(BLOCK_MESSAGE_ID,ping)));
             out.push((0x80,0,make(BLOCK_MESSAGE_ID,b"\x12\x02\x08\x01")));
