@@ -1237,6 +1237,7 @@ dependencies = [
  "axum",
  "base64",
  "crc32fast",
+ "flate2",
  "md-5 0.10.6",
  "rand_core 0.6.4",
  "ring",
