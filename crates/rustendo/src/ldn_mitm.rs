@@ -203,6 +203,7 @@ async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<Stat
     let node = make_node_from_connect(&payload, index, peer_ip, if relay_mode {Some(host_ip)} else {None})?;
     let node_ip = Ipv4Addr::new(node[3],node[2],node[1],node[0]);
     let node_mac: [u8;6] = node[4..10].try_into()?;
+    pia_host.lock().await.seat(peer_ip,node_ip,node_mac,index as u8)?;
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (mut rd, mut wr) = stream.into_split();
     let writer = tokio::spawn(async move { while let Some(bytes) = rx.recv().await { if wr.write_all(&bytes).await.is_err() { break; } } });
@@ -215,7 +216,6 @@ async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<Stat
         for seat in s.seats.values() { let _ = seat.tx.send(sync.clone()); }
         id
     };
-    pia_host.lock().await.seat(peer_ip,node_ip,node_mac,index as u8)?;
     tracing::info!(%peer, index, "LDN station associated; SyncNetwork sent");
     let mut discard = [0u8;1024];
     loop {
