@@ -113,7 +113,6 @@ fn preset(name: &str) -> Option<&'static str> {
     match (env("NEX_GAME", "").as_str(), name) {
         ("acnh", "NEX_ACCESS_KEY") => Some("v43a10em"),
         ("acnh", "NEX_TITLE_ID") => Some("01006F8002326000"),
-        ("pokemon-sword", "NEX_TITLE_ID") => Some(crate::pokemon_sword::TITLE_ID),
         _ => None,
     }
 }
