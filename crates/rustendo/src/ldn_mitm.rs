@@ -191,7 +191,7 @@ fn make_node_from_connect(payload: &[u8], index: usize, fallback_ip: Ipv4Addr) -
     Ok(node)
 }
 
-async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<State>>) -> anyhow::Result<()> {
+async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<State>>, pia_host: Arc<Mutex<crate::pia4_host::Pia4Host>>) -> anyhow::Result<()> {
     let (kind, payload) = read_frame(&mut stream).await?;
     if kind != CONNECT { bail!("expected Connect (2), got {kind}"); }
     let index = {
@@ -203,6 +203,8 @@ async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<Stat
     };
     let peer_ip = match peer.ip() { std::net::IpAddr::V4(v) => v, _ => bail!("IPv6 peers are not supported by this LDN host") };
     let node = make_node_from_connect(&payload, index, peer_ip)?;
+    let node_ip = Ipv4Addr::new(node[3],node[2],node[1],node[0]);
+    let node_mac: [u8;6] = node[4..10].try_into()?;
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (mut rd, mut wr) = stream.into_split();
     let writer = tokio::spawn(async move { while let Some(bytes) = rx.recv().await { if wr.write_all(&bytes).await.is_err() { break; } } });
@@ -215,6 +217,7 @@ async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<Stat
         for seat in s.seats.values() { let _ = seat.tx.send(sync.clone()); }
         id
     };
+    pia_host.lock().await.seat(node_ip,node_mac,index as u8);
     tracing::info!(%peer, index, "LDN station associated; SyncNetwork sent");
     let mut discard = [0u8;1024];
     loop {
@@ -236,6 +239,7 @@ async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<Stat
             for seat in s.seats.values() { let _ = seat.tx.send(sync.clone()); }
         }
     }
+    pia_host.lock().await.unseat(node_ip);
     writer.abort();
     tracing::info!(%peer, index, "LDN station disconnected");
     Ok(())
@@ -262,6 +266,7 @@ pub async fn run() -> anyhow::Result<()> {
     let udp = UdpSocket::bind((bind.as_str(), PORT)).await.context("bind LDN UDP discovery :11452")?;
     let tcp = TcpListener::bind((bind.as_str(), PORT)).await.context("bind LDN TCP association :11452")?;
     let pia = UdpSocket::bind((bind.as_str(), PIA_PORT)).await.context("bind Pia UDP :12345")?;
+    let pia_host = Arc::new(Mutex::new(crate::pia4_host::Pia4Host::new(network_id,key,host_ip,host_mac)));
     tracing::info!(%host_ip, scene, app_version, "Sword LDN/Pia host listening on UDP+TCP :11452 and UDP :12345");
     let s1 = state.clone();
     tokio::spawn(async move {
@@ -277,24 +282,27 @@ pub async fn run() -> anyhow::Result<()> {
     tokio::spawn(async move {
         loop {
             match tcp.accept().await {
-                Ok((stream, peer)) => { let s=s2.clone(); tokio::spawn(async move { if let Err(e)=tcp_peer(stream,peer,s).await { tracing::debug!(%peer,error=%e,"LDN TCP association ended"); } }); }
+                Ok((stream, peer)) => { let s=s2.clone(); let p=pia_host.clone(); tokio::spawn(async move { if let Err(e)=tcp_peer(stream,peer,s,p).await { tracing::debug!(%peer,error=%e,"LDN TCP association ended"); } }); }
                 Err(e) => tracing::warn!(error=%e,"LDN TCP accept failed"),
             }
         }
     });
     let mut packet = [0u8;65535];
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
     loop {
-        let (n, peer) = pia.recv_from(&mut packet).await?;
-        let peer_ip = match peer.ip() { std::net::IpAddr::V4(v) => v, _ => continue };
-        let (key, network_id) = { let s=state.lock().await; (s.session_key,s.network_id) };
-        match crate::pia4::decrypt(&packet[..n], &key, network_id, node_mac(peer_ip)) {
-            Ok(plain) => match crate::pia4::parse_messages(&plain) {
-                Ok(messages) => for m in messages {
-                    tracing::debug!(%peer, protocol=m.protocol, port=m.port, destination=m.destination, source=m.source, flags=m.flags, bytes=m.payload.len(), "Pia v4 message decoded");
-                },
-                Err(e) => tracing::debug!(%peer,error=%e,"Pia v4 message parse rejected"),
-            },
-            Err(e) => tracing::trace!(%peer,error=%e,"Pia datagram ignored"),
+        tokio::select! {
+            got = pia.recv_from(&mut packet) => {
+                let (n, peer)=got?;
+                let peer_ip=match peer.ip() { std::net::IpAddr::V4(v)=>v, _=>continue };
+                if let Err(e)=pia_host.lock().await.on_datagram(&pia,&packet[..n],peer_ip).await {
+                    tracing::debug!(%peer,error=%e,"Pia v4 station handler rejected message");
+                }
+            }
+            _ = tick.tick() => {
+                if let Err(e)=pia_host.lock().await.tick(&pia).await {
+                    tracing::warn!(error=%e,"Pia v4 periodic update failed");
+                }
+            }
         }
     }
 }
