@@ -1,7 +1,7 @@
 //! Sword/Shield Pia v4 LDN station, local-session and mesh bootstrap.
 //! Reliable-window and game-specific protobuf handlers are deliberately separate follow-up work.
 use anyhow::{bail, Context};
-use std::{collections::BTreeMap, net::Ipv4Addr, time::{Duration, Instant}};
+use std::{collections::BTreeMap, net::{Ipv4Addr,SocketAddr,SocketAddrV4}, time::{Duration, Instant}};
 use tokio::net::UdpSocket;
 
 const STATION_PROTOCOL:u8=0x14;
@@ -16,7 +16,7 @@ const PIA_PORT:u16=12345;
 
 #[derive(Clone)]
 struct Station {
-    ip:Ipv4Addr, mac:[u8;6], index:u8, constant:u64, variable:u32,
+    ip:Ipv4Addr, advertised_ip:Ipv4Addr, remote:SocketAddr, mac:[u8;6], index:u8, constant:u64, variable:u32,
     location:Option<Vec<u8>>, update_acked:u32, joined:bool,
 }
 
@@ -28,7 +28,7 @@ struct PendingReliable {
 }
 
 pub struct Pia4Host {
-    network_id:u32, session_key:[u8;16], host_ip:Ipv4Addr, host_mac:[u8;6],
+    network_id:u32, session_key:[u8;16], host_ip:Ipv4Addr, host_mac:[u8;6], relay_mode:bool,
     host_constant:u64, host_variable:u32, service_variable:u32, local_network_id:u32,
     host_location:Vec<u8>, stations:BTreeMap<Ipv4Addr,Station>,
     reliable_rx:BTreeMap<(Ipv4Addr,u8,u32,u8),crate::pia4_reliable::ReliableRx>,
@@ -117,26 +117,35 @@ fn station_entry(location:&[u8],index:u8)->Vec<u8> {
 }
 
 impl Pia4Host {
-    pub fn new(network_id:u32,session_key:[u8;16],host_ip:Ipv4Addr,host_mac:[u8;6])->Self {
+    pub fn new(network_id:u32,session_key:[u8;16],host_ip:Ipv4Addr,host_mac:[u8;6],relay_mode:bool)->Self {
         let host_constant=constant_id(host_mac);
         let host_variable=random_u32();
         let service_variable=service_variable_id(host_mac);
         let local_network_id=random_u32();
         let host_location=station_location(host_ip,host_constant,host_variable,service_variable);
-        Self {network_id,session_key,host_ip,host_mac,host_constant,host_variable,service_variable,
+        Self {network_id,session_key,host_ip,host_mac,relay_mode,host_constant,host_variable,service_variable,
             local_network_id,host_location,stations:BTreeMap::new(),reliable_rx:BTreeMap::new(),reliable_tx:BTreeMap::new(),reliable_pending:BTreeMap::new(),sequence:1,mesh_counter:0,
             last_update:Instant::now()-Duration::from_secs(1),last_mesh:Instant::now()}
     }
 
-    pub fn seat(&mut self,ip:Ipv4Addr,mac:[u8;6],index:u8) {
+    pub fn seat(&mut self,ip:Ipv4Addr,advertised_ip:Ipv4Addr,mac:[u8;6],index:u8)->anyhow::Result<()> {
+        if self.stations.contains_key(&ip) {
+            bail!("multiple Pia stations share source IP {ip}; disable LDN_PIA_RELAY for same-LAN clients");
+        }
         let constant=constant_id(mac);
-        self.stations.insert(ip,Station{ip,mac,index,constant,variable:0,location:None,
+        self.stations.insert(ip,Station{ip,advertised_ip,
+            remote:SocketAddr::V4(SocketAddrV4::new(ip,PIA_PORT)),mac,index,constant,variable:0,location:None,
             update_acked:0,joined:false});
         self.sequence=self.sequence.wrapping_add(1);
-        tracing::info!(%ip,index,"Pia v4 station seated");
+        tracing::info!(%ip,%advertised_ip,index,"Pia v4 station seated");
+        Ok(())
     }
     pub fn unseat(&mut self,ip:Ipv4Addr) {
         if self.stations.remove(&ip).is_some() { self.sequence=self.sequence.wrapping_add(1); }
+    }
+    fn station_addr(&self,ip:Ipv4Addr)->SocketAddr {
+        self.stations.get(&ip).map(|station|station.remote)
+            .unwrap_or_else(||SocketAddr::V4(SocketAddrV4::new(ip,PIA_PORT)))
     }
 
     async fn send_message(&self,socket:&UdpSocket,ip:Ipv4Addr,protocol:u8,port:u32,
@@ -144,7 +153,7 @@ impl Pia4Host {
         let message=crate::pia4::build_message(payload,protocol,port,destination,self.host_constant,flags)?;
         let nonce=random_bytes::<8>();
         let packet=crate::pia4::encrypt(&self.session_key,self.network_id,self.host_mac,nonce,&message)?;
-        socket.send_to(&packet,(ip,PIA_PORT)).await?;
+        socket.send_to(&packet,self.station_addr(ip)).await?;
         Ok(())
     }
 
@@ -159,7 +168,7 @@ impl Pia4Host {
         out[0x28]=1;
         let mut nodes=Vec::new();
         nodes.push((self.host_ip,0u8));
-        for st in self.stations.values() { nodes.push((st.ip,st.index)); }
+        for st in self.stations.values() { nodes.push((st.advertised_ip,st.index)); }
         nodes.sort_by_key(|(_,rank)|*rank);
         for i in 0..8 {
             if let Some((ip,rank))=nodes.get(i) {
@@ -283,7 +292,7 @@ impl Pia4Host {
             let packet=crate::pia4::encrypt(
                 &self.session_key,self.network_id,self.host_mac,nonce,&plaintext,
             )?;
-            socket.send_to(&packet,(target,PIA_PORT)).await?;
+            socket.send_to(&packet,self.station_addr(target)).await?;
         }
         Ok(())
     }
@@ -382,8 +391,10 @@ impl Pia4Host {
         Ok(())
     }
 
-    pub async fn on_datagram(&mut self,socket:&UdpSocket,data:&[u8],src_ip:Ipv4Addr)->anyhow::Result<()> {
-        let Some(station)=self.stations.get(&src_ip) else { return Ok(()); };
+    pub async fn on_datagram(&mut self,socket:&UdpSocket,data:&[u8],src:SocketAddr)->anyhow::Result<()> {
+        let src_ip=match src.ip() { std::net::IpAddr::V4(ip)=>ip,_=>return Ok(()) };
+        let Some(station)=self.stations.get_mut(&src_ip) else { return Ok(()); };
+        station.remote=src;
         let mac=station.mac;
         let index=station.index;
         let constant=station.constant;
@@ -438,7 +449,8 @@ impl Pia4Host {
                 if target!=self.host_constant { return Ok(()); }
                 let loc=&body[17..body.len()-4];
                 let (loc_size,joiner_constant,joiner_variable)=parse_station_location(loc)?;
-                let loc=loc[..loc_size].to_vec();
+                let mut loc=loc[..loc_size].to_vec();
+                if self.relay_mode && loc.len()>=8 { loc[4..8].copy_from_slice(&self.host_ip.octets()); }
                 if let Some(st)=self.stations.get_mut(&ip) {
                     st.variable=joiner_variable; st.location=Some(loc);
                 }
@@ -480,11 +492,11 @@ mod tests {
     }
     #[test]
     fn pia_relay_routes_unicast_by_station_id_and_broadcast_to_other_peers() {
-        let mut host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),[2,0,192,168,1,10]);
+        let mut host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),[2,0,192,168,1,10],false);
         let a=Ipv4Addr::new(192,168,1,11);
         let b=Ipv4Addr::new(192,168,1,12);
-        host.seat(a,[2,0,192,168,1,11],1);
-        host.seat(b,[2,0,192,168,1,12],2);
+        host.seat(a,a,[2,0,192,168,1,11],1).unwrap();
+        host.seat(b,b,[2,0,192,168,1,12],2).unwrap();
         let a_id=host.stations[&a].constant;
         assert_eq!(relay_targets(&host.stations,b,a_id),vec![a]);
         assert_eq!(relay_targets(&host.stations,a,0),vec![b]);
@@ -493,12 +505,12 @@ mod tests {
 
     #[test]
     fn local_update_and_two_station_mesh_response_have_expected_sizes() {
-        let host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),[2,0,192,168,1,10]);
+        let host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),[2,0,192,168,1,10],false);
         let update=host.local_update();
         assert_eq!(update.len(),0x30+8*9+1);
         assert_eq!(&update[..4],&[1,0x11,73,0]);
         let mut host=host;
-        host.seat(Ipv4Addr::new(192,168,1,11),[2,0,192,168,1,11],1);
+        host.seat(Ipv4Addr::new(192,168,1,11),Ipv4Addr::new(192,168,1,11),[2,0,192,168,1,11],1).unwrap();
         let st=host.stations.get_mut(&Ipv4Addr::new(192,168,1,11)).unwrap();
         st.location=Some(station_location(st.ip,st.constant,0x1234,0x5678));
         st.joined=true;
