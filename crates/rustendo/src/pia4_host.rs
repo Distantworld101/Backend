@@ -482,23 +482,24 @@ impl Pia4Host {
         Ok(())
     }
 
-    async fn handle_reliable(&mut self,socket:&UdpSocket,ip:Ipv4Addr,
+    async fn handle_reliable(&mut self,socket:&UdpSocket,ip:Ipv4Addr,station_index:u8,
                              station_constant:u64,message:&crate::pia4::Message)->anyhow::Result<()> {
         if !matches!(message.protocol,0x7c|0x80) { return Ok(()); }
         let frame=match crate::pia4_reliable::ReliableFrame::parse(&message.payload) {
             Ok(frame)=>frame,
             Err(error)=>{tracing::trace!(%ip,error=%error,"invalid Sword reliable frame");return Ok(());}
         };
-        let key=(ip,message.protocol,message.port);
+        let rx_key=(ip,message.protocol,message.port);
+        let tx_key=(ip,message.protocol,message.port,frame.stream_id);
         let addressed_to_host=message.destination==self.host_constant
             || frame.destinations.iter().any(|id|*id==self.host_constant);
         if !addressed_to_host { return Ok(()); }
         if !frame.is_application_data() {
-            self.acknowledge_reliable(key,&frame);
+            self.acknowledge_reliable(tx_key,&frame);
             return Ok(());
         }
         let next={
-            let rx=self.reliable_rx.entry(key).or_default();
+            let rx=self.reliable_rx.entry(rx_key).or_default();
             rx.observe(&frame)
         };
         if let Some(next_sequence)=next {
@@ -555,7 +556,7 @@ impl Pia4Host {
                 }
                 STATION_PROTOCOL => self.handle_station(socket,src_ip,index,constant,&m.payload).await?,
                 0x7c | 0x80 => {
-                    self.handle_reliable(socket,src_ip,constant,&m).await?;
+                    self.handle_reliable(socket,src_ip,index,constant,&m).await?;
                     self.relay_message(socket,src_ip,&m).await?;
                 }
                 0x84 => {
