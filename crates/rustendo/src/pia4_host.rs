@@ -35,6 +35,7 @@ pub struct Pia4Host {
     reliable_rx:BTreeMap<(Ipv4Addr,u8,u32),crate::pia4_reliable::ReliableRx>,
     reliable_tx:BTreeMap<(Ipv4Addr,u8,u32,u8),u16>,
     reliable_pending:BTreeMap<(Ipv4Addr,u8,u32,u8),BTreeMap<u16,PendingReliable>>,
+    sync_rounds:BTreeMap<(Ipv4Addr,u32),crate::pokemon_sword_modes::SyncPingRound>,
     sequence:u32, mesh_counter:u32, last_update:Instant, last_mesh:Instant,
 }
 
@@ -131,7 +132,7 @@ impl Pia4Host {
         let local_network_id=random_u32();
         let host_location=station_location(host_ip,host_constant,host_variable,service_variable);
         Self {network_id,session_key,host_ip,host_mac,relay_mode,host_constant,host_variable,service_variable,
-            local_network_id,host_location,stations:BTreeMap::new(),reliable_rx:BTreeMap::new(),reliable_tx:BTreeMap::new(),reliable_pending:BTreeMap::new(),sequence:1,mesh_counter:0,
+            local_network_id,host_location,stations:BTreeMap::new(),reliable_rx:BTreeMap::new(),reliable_tx:BTreeMap::new(),reliable_pending:BTreeMap::new(),sync_rounds:BTreeMap::new(),sequence:1,mesh_counter:0,
             last_update:Instant::now()-Duration::from_secs(1),last_mesh:Instant::now()}
     }
 
@@ -152,6 +153,7 @@ impl Pia4Host {
             self.reliable_rx.retain(|(peer,_,_),_|*peer!=ip);
             self.reliable_tx.retain(|(peer,_,_,_),_|*peer!=ip);
             self.reliable_pending.retain(|(peer,_,_,_),_|*peer!=ip);
+            self.sync_rounds.retain(|(peer,_),_|*peer!=ip);
             self.sequence=self.sequence.wrapping_add(1);
         }
     }
@@ -413,16 +415,17 @@ impl Pia4Host {
                 self.send_message(socket,ip,message.protocol,message.port,ack_destination,0x09,&ack).await?;
             }
         }
-        if frame.is_application_data() {
-            if message.protocol==MESH_PROTOCOL && message.port==1 && frame.payload.first()==Some(&0x04) {
-                self.send_reliable_reply(socket,ip,station_constant,station_index,MESH_PROTOCOL,1,frame.stream_id,&[0x08,0]).await?;
-                self.mesh_counter=self.mesh_counter.wrapping_add(1);
-                if let Some(station)=self.stations.get_mut(&ip) { station.joined=false; }
-            }
-            for (protocol,port,response) in crate::pokemon_sword_modes::sync_handshake_responses(
-                message.protocol,message.port,&frame.payload,
-            ) {
-                self.send_reliable_reply(socket,ip,station_constant,station_index,protocol,port,frame.stream_id,&response).await?;
+        if frame.is_application_data() && message.protocol==0x7c && message.port==0
+            && frame.payload.len()>=4 {
+            let message_id=u32::from_le_bytes(frame.payload[..4].try_into()?);
+            if crate::pokemon_sword_modes::SYNC_MESSAGE_IDS.contains(&message_id) {
+                let responses={
+                    let round=self.sync_rounds.entry((ip,message_id)).or_default();
+                    round.feed(message_id,&frame.payload[4..])
+                };
+                for (protocol,port,response) in responses {
+                    self.send_reliable_reply(socket,ip,station_constant,station_index,protocol,port,frame.stream_id,&response).await?;
+                }
             }
         }
         tracing::trace!(%ip,station_index,protocol=message.protocol,port=message.port,
