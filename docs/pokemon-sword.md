@@ -12,7 +12,7 @@ LDN_HOST_IP=192.168.1.20 cargo run -p rustendo -- ldn-mitm
 
 The host binds UDP and TCP port 11452 for the `ldn_mitm` control protocol and UDP 12345 for Pia. It responds to the Pia station handshake and maintains the local-session/initial mesh table. Set `LDN_HOST_IP` to the LAN IPv4 address reachable by all clients. Optional settings:
 
-- `LDN_MODE`: `link-trade` (default), `max-raid`, or `dynamax-adventure`; selects the documented local scene unless `LDN_SCENE_ID` overrides it.
+- `LDN_MODE`: `link-trade` (default), `link-battle`, `max-raid`, or `dynamax-adventure`; selects the documented local scene unless `LDN_SCENE_ID` overrides it. `link-battle` requires an explicit capture-verified `LDN_SCENE_ID` because no verified local scene value is encoded here.
 - `LDN_HOST_NAME`: advertised host display name (default `Rustendo`).
 - `LDN_PIA_RELAY=1`: advertise each joined station at the host's `LDN_HOST_IP` and route its Pia traffic through the host UDP socket. This is for clients on distinct public source IPs; clients behind the same public IP should use direct LAN mode because the current station lookup keys relay peers by source IP.
 - `LDN_PIA_RETRY_MS`: retransmission interval for host-generated reliable responses (default 500 ms).
@@ -23,7 +23,7 @@ The host binds UDP and TCP port 11452 for the `ldn_mitm` control protocol and UD
 - `LDN_MAX_PARTICIPANTS`: maximum LDN nodes including the host (default 2; range 2–8).
 - `LDN_APP_DATA_HEX`: override the generated 0x180-byte Sword application advertisement.
 
-The default advertisement is a minimal Link Trade-shaped advertisement with a random network id and session seed. `LDN_HOST_NAME` configures the LDN node name, not the full in-game profile. It does not include a real player profile or link-code state. Use an exact advertisement captured from a compatible client/host for retail validation. Max Raid and Dynamax Adventure scene selection is configurable, but they still require their own scene-specific advertisement payloads; setting `LDN_MODE` alone does not make those modes playable.
+The default advertisement is a minimal Link Trade-shaped advertisement with a random network id and session seed. `LDN_HOST_NAME` configures the LDN node name, not the full in-game profile. It does not include a real player profile or link-code state. Use an exact advertisement captured from a compatible client/host for retail validation. Link Battle scene selection is configurable but requires a verified scene ID. Max Raid and Dynamax Adventure scene selection is configurable, but they still require their own scene-specific advertisement payloads; setting `LDN_MODE` alone does not make those modes playable.
 
 ## Implemented
 
