@@ -237,7 +237,7 @@ async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<Stat
             for seat in s.seats.values() { let _ = seat.tx.send(sync.clone()); }
         }
     }
-    pia_host.lock().await.unseat(node_ip);
+    pia_host.lock().await.unseat(peer_ip);
     writer.abort();
     tracing::info!(%peer, index, "LDN station disconnected");
     Ok(())
