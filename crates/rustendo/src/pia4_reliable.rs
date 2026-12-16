@@ -150,6 +150,8 @@ mod tests {
         assert_eq!(rx.observe(&three),Some(2));
         assert_eq!(rx.observe(&two),Some(3));
         assert_eq!(rx.observe(&three),Some(4));
+        let wrong_stream=ReliableFrame::parse(&data(9,4,b"d")).unwrap();
+        assert_eq!(rx.observe(&wrong_stream),None);
     }
 
     #[test]
