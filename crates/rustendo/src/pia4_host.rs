@@ -303,8 +303,16 @@ impl Pia4Host {
         let payload=if message.flags & 0x10 != 0 {
             use std::io::Write;
             let mut encoder=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());
-            encoder.write_all(&message.payload)?;
-            encoder.finish()?
+            if message.protocol==0x84 {
+                if message.payload.len()<12 { bail!("short Pia 0x84 fragment prefix"); }
+                encoder.write_all(&message.payload[12..])?;
+                let mut packed=message.payload[..12].to_vec();
+                packed.extend_from_slice(&encoder.finish()?);
+                packed
+            } else {
+                encoder.write_all(&message.payload)?;
+                encoder.finish()?
+            }
         } else {
             message.payload.clone()
         };
