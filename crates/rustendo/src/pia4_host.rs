@@ -339,11 +339,16 @@ impl Pia4Host {
     fn acknowledge_reliable(&mut self,key:(Ipv4Addr,u8,u32,u8),frame:&crate::pia4_reliable::ReliableFrame,
                              station_index:u8) {
         if frame.is_application_data() || frame.payload.len()!=crate::pia4_reliable::ACK_SIZE { return; }
-        let start=if frame.destinations.len()==1 { station_index as usize*19 } else { 0 };
-        if start+3>frame.payload.len() { return; }
-        let stream=frame.payload[start];
-        if stream!=frame.stream_id { return; }
-        let ack_id=u16::from_be_bytes([frame.payload[start+1],frame.payload[start+2]]);
+        let slots=if frame.destinations.len()==1 { 0..8 } else { 0..32 };
+        let mut found=None;
+        for slot in slots {
+            let start=slot*19;
+            if start+3<=frame.payload.len() && frame.payload[start]==frame.stream_id {
+                found=Some(u16::from_be_bytes([frame.payload[start+1],frame.payload[start+2]]));
+                break;
+            }
+        }
+        let Some(ack_id)=found else { return; };
         let empty=if let Some(pending)=self.reliable_pending.get_mut(&key) {
             pending.retain(|seq,_| {
                 let distance=ack_id.wrapping_sub(*seq);
