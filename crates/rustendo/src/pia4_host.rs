@@ -32,7 +32,7 @@ pub struct Pia4Host {
     network_id:u32, session_key:[u8;16], host_ip:Ipv4Addr, host_mac:[u8;6], relay_mode:bool,
     host_constant:u64, host_variable:u32, service_variable:u32, local_network_id:u32,
     host_location:Vec<u8>, stations:BTreeMap<Ipv4Addr,Station>,
-    reliable_rx:BTreeMap<(Ipv4Addr,u8,u32,u8),crate::pia4_reliable::ReliableRx>,
+    reliable_rx:BTreeMap<(Ipv4Addr,u8,u32),crate::pia4_reliable::ReliableRx>,
     reliable_tx:BTreeMap<(Ipv4Addr,u8,u32,u8),u16>,
     reliable_pending:BTreeMap<(Ipv4Addr,u8,u32,u8),BTreeMap<u16,PendingReliable>>,
     sequence:u32, mesh_counter:u32, last_update:Instant, last_mesh:Instant,
@@ -149,7 +149,7 @@ impl Pia4Host {
     }
     pub fn unseat(&mut self,ip:Ipv4Addr) {
         if self.stations.remove(&ip).is_some() {
-            self.reliable_rx.retain(|(peer,_,_,_),_|*peer!=ip);
+            self.reliable_rx.retain(|(peer,_,_),_|*peer!=ip);
             self.reliable_tx.retain(|(peer,_,_,_),_|*peer!=ip);
             self.reliable_pending.retain(|(peer,_,_,_),_|*peer!=ip);
             self.sequence=self.sequence.wrapping_add(1);
@@ -384,7 +384,7 @@ impl Pia4Host {
             Ok(frame)=>frame,
             Err(error)=>{tracing::trace!(%ip,error=%error,"invalid Sword reliable frame");return Ok(());}
         };
-        let key=(ip,message.protocol,message.port,frame.stream_id);
+        let key=(ip,message.protocol,message.port);
         let addressed_to_host=if message.protocol==MESH_PROTOCOL && message.port==1 {
             message.destination==0 || message.destination==1 || message.destination&(1u64<<0)!=0
         } else {
