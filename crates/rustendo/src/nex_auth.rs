@@ -4,7 +4,7 @@
 //! Transport (`NEX_TRANSPORT`): `websocket` (default; Switch titles: PRUDP Lite over TLS
 //! WebSocket, needs `NEX_CERT_FILE`/`NEX_KEY_FILE`) or `udp` (PRUDP v1).
 //! One process per title, since each title has its own access key and secure server.
-//! `NEX_GAME=acnh` selects ACNH defaults; `NEX_GAME=pokemon-sword` selects Sword title metadata.
+//! `NEX_GAME=acnh` selects ACNH defaults. Pokémon Sword local wireless uses `ldn-mitm`, not NEX.
 
 use crate::{
     http::tls_acceptor,
