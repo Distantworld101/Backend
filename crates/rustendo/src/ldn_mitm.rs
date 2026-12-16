@@ -246,7 +246,9 @@ pub async fn run() -> anyhow::Result<()> {
     let host_mac = node_mac(host_ip);
     let scene: u16 = std::env::var("LDN_SCENE_ID").unwrap_or_else(|_| "60001".into()).parse()?;
     let app_version: u16 = std::env::var("LDN_APP_VERSION").unwrap_or_else(|_| "7".into()).parse()?;
-    let session_id: [u8;16] = rand::random();
+    let mut session_id = [0u8;16];
+    session_id[..8].copy_from_slice(&crate::util::random_u64().to_le_bytes());
+    session_id[8..].copy_from_slice(&crate::util::random_u64().to_le_bytes());
     let advertise = match std::env::var("LDN_APP_DATA_HEX") {
         Ok(s) => decode_hex(s.trim())?,
         Err(_) => build_sword_trade_advertisement(),
