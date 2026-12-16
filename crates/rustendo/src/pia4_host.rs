@@ -336,8 +336,7 @@ impl Pia4Host {
         Ok(())
     }
 
-    fn acknowledge_reliable(&mut self,key:(Ipv4Addr,u8,u32,u8),frame:&crate::pia4_reliable::ReliableFrame,
-                             station_index:u8) {
+    fn acknowledge_reliable(&mut self,key:(Ipv4Addr,u8,u32,u8),frame:&crate::pia4_reliable::ReliableFrame) {
         if frame.is_application_data() || frame.payload.len()!=crate::pia4_reliable::ACK_SIZE { return; }
         let slots=if frame.destinations.len()==1 { 0..8 } else { 0..32 };
         let mut found=None;
@@ -375,7 +374,7 @@ impl Pia4Host {
         };
         if !addressed_to_host { return Ok(()); }
         if !frame.is_application_data() {
-            self.acknowledge_reliable(key,&frame,station_index);
+            self.acknowledge_reliable(key,&frame);
             return Ok(());
         }
         let next={
