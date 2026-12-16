@@ -134,4 +134,4 @@ remain incomplete and retail compatibility is not yet validated. See
 LDN_HOST_IP=192.168.1.20 cargo run -p rustendo -- ldn-mitm
 ```
 
-The initial host responds to UDP `Scan`, seats TCP `Connect` requests, sends `SyncNetwork`, and keeps associations open. It decodes/authenticates Pia v4 packets on UDP 12345. The Pia mesh/reliable layer and Sword game-mode RPCs are not complete; see [docs/pokemon-sword.md](docs/pokemon-sword.md).
+The initial host responds to UDP `Scan`, seats TCP `Connect` requests, sends `SyncNetwork`, and keeps associations open. It authenticates and encrypts Pia v4 packets, handles the 0x14 station handshake, 0x24 local-session updates and initial 0x18 mesh join. Reliable windows and Sword game-mode RPCs are not complete; see [docs/pokemon-sword.md](docs/pokemon-sword.md).
