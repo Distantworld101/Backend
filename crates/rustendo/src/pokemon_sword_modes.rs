@@ -51,6 +51,7 @@ pub enum LinkBattleFormat {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GameMode {
+    LinkTrade,
     LinkBattle(LinkBattleFormat),
     MaxRaidBattle,
     DynamaxAdventure,
@@ -59,6 +60,7 @@ pub enum GameMode {
 impl GameMode {
     pub fn capacity(self) -> usize {
         match self {
+            Self::LinkTrade => 2,
             Self::LinkBattle(LinkBattleFormat::Multi) => 4,
             Self::LinkBattle(LinkBattleFormat::Single | LinkBattleFormat::Double) => 2,
             Self::MaxRaidBattle | Self::DynamaxAdventure => 4,
@@ -67,6 +69,7 @@ impl GameMode {
 
     pub fn minimum_players(self) -> usize {
         match self {
+            Self::LinkTrade => 2,
             Self::LinkBattle(LinkBattleFormat::Multi) => 4,
             Self::LinkBattle(LinkBattleFormat::Single | LinkBattleFormat::Double) => 2,
             // Raid/Adventure sessions can start with fewer humans; the game supplies partners.
@@ -212,7 +215,7 @@ impl SwordLobby {
             return Err(LobbyError::NotEnoughPlayers);
         }
         if fill_computer_partners {
-            if matches!(self.mode, GameMode::LinkBattle(_)) {
+            if !matches!(self.mode, GameMode::MaxRaidBattle | GameMode::DynamaxAdventure) {
                 return Err(LobbyError::WrongMode);
             }
             let mut bot_id = u64::MAX;
@@ -297,6 +300,22 @@ mod tests {
         let answers=sync_handshake_responses(0x7c,0,&block);
         assert_eq!(answers.len(),2);
         assert_eq!(answers[1].0,0x80);
+    }
+
+    #[test]
+    fn link_trade_requires_two_human_trainers() {
+        let mut room=lobby(GameMode::LinkTrade);
+        assert_eq!(room.mode.capacity(),2);
+        assert_eq!(room.mode.minimum_players(),2);
+        room.set_ready(1,true).unwrap();
+        assert_eq!(room.start(1,false),Err(LobbyError::NotEnoughPlayers));
+        room.join(2,"guest",None).unwrap();
+        room.set_ready(2,true).unwrap();
+        room.start(1,false).unwrap();
+        assert_eq!(room.phase,LobbyPhase::InProgress);
+        let mut bots=lobby(GameMode::LinkTrade);
+        bots.set_ready(1,true).unwrap();
+        assert_eq!(bots.start(1,true),Err(LobbyError::NotEnoughPlayers));
     }
 
     #[test]
