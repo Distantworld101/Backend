@@ -1,5 +1,5 @@
-//! Sword/Shield Pia v4 LDN station, local-session and mesh bootstrap.
-//! Reliable-window and game-specific protobuf handlers are deliberately separate follow-up work.
+//! Sword/Shield Pia v4 LDN station, reliable windows, broadcast snapshots and peer relay.
+//! Full trade/raid/adventure application state machines remain separate.
 use anyhow::{bail, Context};
 use std::{collections::BTreeMap, net::{Ipv4Addr,SocketAddr,SocketAddrV4}, time::{Duration, Instant}};
 use tokio::net::UdpSocket;
