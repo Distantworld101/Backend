@@ -83,6 +83,16 @@ pub enum GameMode {
     DynamaxAdventure,
 }
 
+pub fn parse_game_mode(name:&str)->Option<GameMode> {
+    match name {
+        "link-trade"=>Some(GameMode::LinkTrade),
+        "link-battle"=>Some(GameMode::LinkBattle(LinkBattleFormat::Multi)),
+        "max-raid"=>Some(GameMode::MaxRaidBattle),
+        "dynamax-adventure"=>Some(GameMode::DynamaxAdventure),
+        _=>None,
+    }
+}
+
 impl GameMode {
     pub fn capacity(self) -> usize {
         match self {
