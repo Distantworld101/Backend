@@ -367,7 +367,7 @@ mod tests {
     fn network_info_contains_host_and_advertisement() {
         let ip=Ipv4Addr::new(192,168,1,20); let mac=node_mac(ip);
         let app=build_sword_trade_advertisement();
-        let info=build_network_info(ip,mac,[7u8;16],&app,60001,7).unwrap();
+        let info=build_network_info(ip,mac,[7u8;16],&app,60001,7,b"Rustendo").unwrap();
         assert_eq!(info.len(),NETWORK_INFO_SIZE);
         assert_eq!(info[OFF_NODE_COUNT],1);
         assert_eq!(info[OFF_ADVERTISE_SIZE..OFF_ADVERTISE_SIZE+2],(0x180u16).to_le_bytes());
