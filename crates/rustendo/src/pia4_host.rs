@@ -227,8 +227,19 @@ impl Pia4Host {
                 "Pia relay has no matching peer");
             return Ok(());
         }
+        // parse_messages inflates a compressed Pia message. Recompress it before
+        // restoring the outer compression bit, otherwise the receiver would inflate
+        // an uncompressed payload and silently discard it.
+        let payload=if message.flags & 0x10 != 0 {
+            use std::io::Write;
+            let mut encoder=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());
+            encoder.write_all(&message.payload)?;
+            encoder.finish()?
+        } else {
+            message.payload.clone()
+        };
         let plaintext=crate::pia4::build_message(
-            &message.payload, message.protocol, message.port, message.destination,
+            &payload, message.protocol, message.port, message.destination,
             message.source, message.flags,
         )?;
         for target in targets {
