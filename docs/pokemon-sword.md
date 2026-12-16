@@ -46,7 +46,7 @@ This is an initial server transport implementation, not end-to-end Sword multipl
 - Mesh leave is answered, but host migration and complete mesh teardown are not implemented.
 - `LDN_PIA_RELAY=1` currently requires each relay client to have a distinct public source IP. Same-NAT clients should use direct LAN mode. The default mode continues to advertise each client's own address for direct local peer-to-peer traffic.
 - The relay is an authenticated Pia-aware UDP hub, not a layer-2 bridge. It preserves station identity by validating the sender's source-MAC-derived GCM IV and re-encrypting for the advertised host address.
-- The server handles the common sync ping/block handshake and relays game traffic, but does not emulate the full Link Trade RPC state machine, 0x84 party snapshot transfer, PK8 offer/accept flow, confirmation ladder, Max Raid, Dynamax Adventure, or Link Battle application logic. Those modes rely on two real game clients exchanging their own application messages through direct or relayed Pia transport.
+- The server handles the common sync ping/block handshake, the 0x84 snapshot fragment ACK/reassembly and optional static host-snapshot transfer, and relays game traffic. It does not yet emulate the full Link Trade RPC state machine, PK8 offer/accept flow, confirmation ladder, Max Raid, Dynamax Adventure, or Link Battle application logic. Those modes rely on two real game clients exchanging their own application messages through direct or relayed Pia transport.
 - The generated blank advertisement is not a substitute for a retail Sword capture. The game expects valid player profile data and scene-specific state.
 - A successful codec/unit test does not prove two retail clients can join or play.
 
@@ -58,7 +58,7 @@ The shared NEX services remain separate and unchanged for other games.
 
 The backend is an LDN/Pia coordinator and packet relay, not a running copy of Sword. It handles station setup, reliable delivery for its own sync responses, and the common sync-holder handshake. In relay mode, it forwards the consoles' Link Trade, Link Battle, Max Raid, and Dynamax Adventure application messages end-to-end; the consoles still execute their own game-mode state machines.
 
-A virtual host cannot invent a valid trainer profile, party snapshot, or PK8 offer. The default advertisement is intentionally minimal. A server that must act as the actual in-game trade/raid host still needs a captured valid profile/advertisement and the appropriate game data. Until those are supplied and the remaining application state machines are implemented, this should be treated as multiplayer transport groundwork, not a verified standalone trade/raid host.
+A virtual host cannot invent a valid trainer profile, party snapshot, or PK8 offer. The default advertisement is intentionally minimal. A server that must act as the actual in-game trade/raid host still needs a captured valid profile/advertisement, a matching 3456-byte host snapshot, a valid party PK8 offer, and the remaining application state machines. Until those are supplied and the remaining application state machines are implemented, this should be treated as multiplayer transport groundwork, not a verified standalone trade/raid host.
 
 ## Protocol references
 
