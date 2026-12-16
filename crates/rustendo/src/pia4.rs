@@ -94,7 +94,7 @@ pub fn decrypt(datagram:&[u8],key:&[u8;16],network_id:u32,source_mac:[u8;6])->an
     let nonce_bytes=iv(network_id,source_mac,nonce_bytes);
     let key=LessSafeKey::new(UnboundKey::new(&aead::AES_128_GCM,key).map_err(|_|anyhow::anyhow!("invalid AES key"))?);
     let nonce=RingNonce::assume_unique_for_key(nonce_bytes);
-    let mut sealed=body;
+    let mut sealed=datagram[HEADER_SIZE..].to_vec();
     sealed.extend_from_slice(&datagram[16..32]);
     let plain=key.open_in_place(nonce,Aad::empty(),&mut sealed)
         .map_err(|_|anyhow::anyhow!("Pia AES-GCM authentication failed"))?;
@@ -146,10 +146,27 @@ pub fn encrypt(key:&[u8;16],network_id:u32,source_mac:[u8;6],nonce_bytes:[u8;8],
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn message_roundtrip_parse() {
+    #[test]
+    fn aes128_block_matches_fips_197_vector() {
+        let key:[u8;16]=[0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f];
+        let input:[u8;16]=[0x00,0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff];
+        assert_eq!(aes128_encrypt_block(&key,&input),[0x69,0xc4,0xe0,0xd8,0x6a,0x7b,0x04,0x30,0xd8,0xcd,0xb7,0x80,0x70,0xb4,0xc5,0x5a]);
+    }
+    #[test]
+    fn pia4_gcm_packet_authenticates_and_roundtrips() {
+        let key=[0x42u8;16]; let mac=[2,0,192,168,1,2]; let nonce=[1,2,3,4,5,6,7,8];
+        let plain=[0x7f,0x09,0,1,0x24,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0xaa,0,0,0];
+        let packet=encrypt(&key,0x12345678,mac,nonce,&plain).unwrap();
+        let decoded=decrypt(&packet,&key,0x12345678,mac).unwrap();
+        assert_eq!(&decoded[..plain.len()],&plain);
+        let mut bad=packet; bad[16]^=1;
+        assert!(decrypt(&bad,&key,0x12345678,mac).is_err());
+    }
+    #[test]
+    fn pia4_message_header_decodes_protocol_and_station_ids() {
         let mut p=vec![0x7f,0x09,0,3,0x24,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,2,3,0];
         let parsed=parse_messages(&p).unwrap();
-        assert_eq!(parsed.len(),1); assert_eq!(parsed[0].protocol,0x24); assert_eq!(parsed[0].payload,vec![1,2,3]);
-        p.clear();
+        assert_eq!(parsed.len(),1); assert_eq!(parsed[0].protocol,0x24);
+        assert_eq!(parsed[0].payload,vec![1,2,3]); p.clear();
     }
 }
