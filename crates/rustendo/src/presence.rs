@@ -21,13 +21,24 @@ impl Presence {
 /// `on_console_id(id, pid)` gets each player's console id (their baasUserID, the id ACNH knows
 /// friends by) when they come online.
 pub fn start(on_console_id: impl Fn(u64, u64) + Send + 'static) -> anyhow::Result<Option<Presence>> {
-    let (Some(title), Some(key)) = (crate::nex_auth::optional("NEX_TITLE_ID"), env_opt("RUSTENDO_INTERNAL_KEY")) else {
+    let Some(title) = crate::nex_auth::optional("NEX_TITLE_ID") else {
         tracing::warn!("presence off: set NEX_TITLE_ID and RUSTENDO_INTERNAL_KEY to report players to the account service");
         return Ok(None);
     };
+    start_for_title(&title, on_console_id)
+}
+
+/// Starts presence for an explicit title without reading or changing NEX_TITLE_ID.
+/// Used by LDN-only titles such as Pokémon Sword.
+pub fn start_for_title(title: &str, on_console_id: impl Fn(u64, u64) + Send + 'static) -> anyhow::Result<Option<Presence>> {
+    let Some(key) = env_opt("RUSTENDO_INTERNAL_KEY") else {
+        tracing::warn!("presence off: set RUSTENDO_INTERNAL_KEY to report players to the account service");
+        return Ok(None);
+    };
     if title.len() != 16 || !title.bytes().all(|b| b.is_ascii_hexdigit()) {
-        bail!("NEX_TITLE_ID must be 16 hex digits, e.g. 0100000000010000");
+        bail!("presence title id must be 16 hex digits");
     }
+    let title = title.to_owned();
     let url = env("NEX_ACCOUNT_URL", "http://127.0.0.1:8080");
     // shortcut: plain HTTP only; the internal API should stay on a private network anyway.
     let host = url.strip_prefix("http://").context("NEX_ACCOUNT_URL must start with http://")?.trim_end_matches('/').to_string();
