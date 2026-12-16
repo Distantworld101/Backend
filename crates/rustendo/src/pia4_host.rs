@@ -7,6 +7,7 @@ use tokio::net::UdpSocket;
 const STATION_PROTOCOL:u8=0x14;
 const LOCAL_PROTOCOL:u8=0x24;
 const MESH_PROTOCOL:u8=0x18;
+const RTT_PROTOCOL:u8=0x58;
 const JOIN_REQUEST:u8=0x01;
 const CONNECTION_REQUEST:u8=0x01;
 const CONNECTION_RESPONSE:u8=0x02;
@@ -275,7 +276,7 @@ impl Pia4Host {
 
     async fn handle_reliable(&mut self,socket:&UdpSocket,ip:Ipv4Addr,station_index:u8,
                              station_constant:u64,message:&crate::pia4::Message)->anyhow::Result<()> {
-        if !matches!(message.protocol,0x7c|0x80) { return Ok(()); }
+        if !(matches!(message.protocol,0x7c|0x80) || (message.protocol==MESH_PROTOCOL && message.port==1)) { return Ok(()); }
         let frame=match crate::pia4_reliable::ReliableFrame::parse(&message.payload) {
             Ok(frame)=>frame,
             Err(error)=>{tracing::trace!(%ip,error=%error,"invalid Sword reliable frame");return Ok(());}
@@ -305,6 +306,11 @@ impl Pia4Host {
             }
         }
         if frame.is_application_data() {
+            if message.protocol==MESH_PROTOCOL && message.port==1 && frame.payload.first()==Some(&0x04) {
+                self.send_reliable_reply(socket,ip,station_constant,MESH_PROTOCOL,1,frame.stream_id,&[0x08,0]).await?;
+                self.mesh_counter=self.mesh_counter.wrapping_add(1);
+                if let Some(station)=self.stations.get_mut(&ip) { station.joined=false; }
+            }
             for (protocol,port,response) in crate::pokemon_sword_modes::sync_handshake_responses(
                 message.protocol,message.port,&frame.payload,
             ) {
@@ -333,6 +339,12 @@ impl Pia4Host {
                 }
                 STATION_PROTOCOL => self.handle_station(socket,src_ip,index,constant,&m.payload).await?,
                 0x7c | 0x80 => self.handle_reliable(socket,src_ip,index,constant,&m).await?,
+                MESH_PROTOCOL if m.port==1 => self.handle_reliable(socket,src_ip,index,constant,&m).await?,
+                RTT_PROTOCOL if m.payload.len()>=16 => {
+                    let mut response=m.payload.clone();
+                    response[0]=1;
+                    self.send_message(socket,src_ip,RTT_PROTOCOL,m.port,constant,0x09,&response).await?;
+                }
                 MESH_PROTOCOL if m.port==0 && m.payload.first()==Some(&JOIN_REQUEST) => {
                     let ack_id=last_ack_id(&m.payload);
                     self.send_message(socket,src_ip,STATION_PROTOCOL,0,0,0x01,&ack(ack_id)).await?;
