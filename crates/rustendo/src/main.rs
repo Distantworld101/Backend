@@ -7,6 +7,8 @@
 mod account;
 mod dauth;
 mod nex_auth;
+mod ldn_mitm;
+mod pia4;
 mod nex_secure;
 mod nncs;
 mod npln;
@@ -20,7 +22,7 @@ mod sni_router;
 use rustendo_common::{datastore, http, keys, store, util};
 use rustendo_acnh as acnh_api; // crates/acnh
 
-const USAGE: &str = "usage: rustendo <sni-router|nncs|dauth|account|scsi|all|nex-auth|nex-secure|acnh-api|npln|acnh-import-designs <folder>|acnh-import-dream <folder>|acnh-extract <romfs> [out]>";
+const USAGE: &str = "usage: rustendo <sni-router|nncs|dauth|account|scsi|all|nex-auth|nex-secure|ldn-mitm|acnh-api|npln|acnh-import-designs <folder>|acnh-import-dream <folder>|acnh-extract <romfs> [out]>";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -37,6 +39,7 @@ async fn main() -> anyhow::Result<()> {
         Some("scsi") => scsi::run().await,
         // Not part of `all`: it runs once per title, each with its own keys.
         Some("nex-auth") => nex_auth::run().await,
+        Some("ldn-mitm") => ldn_mitm::run().await,
         Some("nex-secure") => nex_secure::run().await,
         Some("acnh-api") => acnh_api::run().await,
         // Not part of `all`: it needs its own certificate (NPLN_CERT_FILE/KEY_FILE).
