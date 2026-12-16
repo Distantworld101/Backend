@@ -1,7 +1,7 @@
 //! Sword/Shield Pia v4 LDN station, local-session and mesh bootstrap.
 //! Reliable-window and game-specific protobuf handlers are deliberately separate follow-up work.
 use anyhow::{bail, Context};
-use std::{collections::BTreeMap, net::Ipv4Addr, time::{Duration, Instant}};
+use std::{collections::{BTreeMap,VecDeque}, net::Ipv4Addr, time::{Duration, Instant}};
 use tokio::net::UdpSocket;
 
 const STATION_PROTOCOL:u8=0x14;
@@ -20,12 +20,20 @@ struct Station {
     location:Option<Vec<u8>>, update_acked:u32, joined:bool,
 }
 
+struct PendingReliable {
+    payload:Vec<u8>,
+    outer_flags:u8,
+    last_sent:Instant,
+    retries:u8,
+}
+
 pub struct Pia4Host {
     network_id:u32, session_key:[u8;16], host_ip:Ipv4Addr, host_mac:[u8;6],
     host_constant:u64, host_variable:u32, service_variable:u32, local_network_id:u32,
     host_location:Vec<u8>, stations:BTreeMap<Ipv4Addr,Station>,
     reliable_rx:BTreeMap<(Ipv4Addr,u8,u32,u8),crate::pia4_reliable::ReliableRx>,
     reliable_tx:BTreeMap<(Ipv4Addr,u8,u32,u8),u16>,
+    reliable_pending:BTreeMap<(Ipv4Addr,u8,u32,u8),BTreeMap<u16,PendingReliable>>,
     sequence:u32, mesh_counter:u32, last_update:Instant, last_mesh:Instant,
 }
 
@@ -116,7 +124,7 @@ impl Pia4Host {
         let local_network_id=random_u32();
         let host_location=station_location(host_ip,host_constant,host_variable,service_variable);
         Self {network_id,session_key,host_ip,host_mac,host_constant,host_variable,service_variable,
-            local_network_id,host_location,stations:BTreeMap::new(),reliable_rx:BTreeMap::new(),reliable_tx:BTreeMap::new(),sequence:1,mesh_counter:0,
+            local_network_id,host_location,stations:BTreeMap::new(),reliable_rx:BTreeMap::new(),reliable_tx:BTreeMap::new(),reliable_pending:BTreeMap::new(),sequence:1,mesh_counter:0,
             last_update:Instant::now()-Duration::from_secs(1),last_mesh:Instant::now()}
     }
 
@@ -195,7 +203,32 @@ impl Pia4Host {
     }
 
     pub async fn tick(&mut self,socket:&UdpSocket)->anyhow::Result<()> {
+        let retry_after=Duration::from_millis(std::env::var("LDN_PIA_RETRY_MS")
+            .ok().and_then(|v|v.parse().ok()).unwrap_or(500));
         let now=Instant::now();
+        let mut retransmit=Vec::new();
+        let mut expired=Vec::new();
+        for (key,pending) in &mut self.reliable_pending {
+            for (seq,item) in pending.iter_mut() {
+                if now.duration_since(item.last_sent)>=retry_after {
+                    if item.retries>=10 { expired.push((*key,*seq)); }
+                    else {
+                        item.last_sent=now;
+                        item.retries+=1;
+                        retransmit.push((*key,item.payload.clone(),item.outer_flags));
+                    }
+                }
+            }
+        }
+        for (key,seq) in expired {
+            if let Some(p)=self.reliable_pending.get_mut(&key) { p.remove(&seq); }
+            tracing::warn!(peer=%key.0,protocol=key.1,port=key.2,stream=key.3,sequence=seq,
+                "Sword reliable message exhausted retransmissions");
+        }
+        self.reliable_pending.retain(|_,p|!p.is_empty());
+        for ((ip,protocol,port,_stream),payload,flags) in retransmit {
+            self.send_message(socket,ip,protocol,port,self.stations.get(&ip).map(|s|s.constant).unwrap_or(0),flags,&payload).await?;
+        }
         if !self.stations.is_empty() && now.duration_since(self.last_update)>=Duration::from_millis(100)
             && self.stations.values().any(|s|s.update_acked<self.sequence) {
             let payload=self.local_update();
@@ -259,10 +292,12 @@ impl Pia4Host {
                                  protocol:u8,port:u32,stream:u8,payload:&[u8])->anyhow::Result<()> {
         let key=(ip,protocol,port,stream);
         let sequence=self.reliable_tx.get(&key).copied().unwrap_or(1);
+        let lowest_pending=self.reliable_pending.get(&key)
+            .and_then(|pending|pending.keys().next().copied()).unwrap_or(sequence);
         self.reliable_tx.insert(key,sequence.wrapping_add(1));
         let destinations=if protocol==0x80 { vec![station_constant] } else { Vec::new() };
         let mut frame=crate::pia4_reliable::build_data_frame(
-            stream,sequence,sequence,&destinations,payload,sequence==1,
+            stream,sequence,lowest_pending,&destinations,payload,sequence==1,
         )?;
         let outer_flags=if protocol==0x80 {
             use std::io::Write;
@@ -271,7 +306,28 @@ impl Pia4Host {
             frame=encoder.finish()?;
             0x19
         } else { 0x09 };
-        self.send_message(socket,ip,protocol,port,station_constant,outer_flags,&frame).await
+        self.send_message(socket,ip,protocol,port,station_constant,outer_flags,&frame).await?;
+        self.reliable_pending.entry(key).or_default().insert(sequence,PendingReliable {
+            payload:frame,outer_flags,last_sent:Instant::now(),retries:0,
+        });
+        Ok(())
+    }
+
+    fn acknowledge_reliable(&mut self,key:(Ipv4Addr,u8,u32,u8),frame:&crate::pia4_reliable::ReliableFrame,
+                             station_index:u8) {
+        if frame.is_application_data() || frame.payload.len()!=crate::pia4_reliable::ACK_SIZE { return; }
+        let start=if frame.destinations.len()==1 { station_index as usize*19 } else { 0 };
+        if start+3>frame.payload.len() { return; }
+        let stream=frame.payload[start];
+        if stream!=frame.stream_id { return; }
+        let ack_id=u16::from_be_bytes([frame.payload[start+1],frame.payload[start+2]]);
+        if let Some(pending)=self.reliable_pending.get_mut(&key) {
+            pending.retain(|seq,_| {
+                let distance=ack_id.wrapping_sub(*seq);
+                distance==0 || distance>=0x8000
+            });
+            if pending.is_empty() { self.reliable_pending.remove(&key); }
+        }
     }
 
     async fn handle_reliable(&mut self,socket:&UdpSocket,ip:Ipv4Addr,station_index:u8,
@@ -281,10 +337,14 @@ impl Pia4Host {
             Ok(frame)=>frame,
             Err(error)=>{tracing::trace!(%ip,error=%error,"invalid Sword reliable frame");return Ok(());}
         };
+        let key=(ip,message.protocol,message.port,frame.stream_id);
         let addressed_to_host=message.destination==self.host_constant
             || frame.destinations.iter().any(|id|*id==self.host_constant);
         if !addressed_to_host { return Ok(()); }
-        let key=(ip,message.protocol,message.port,frame.stream_id);
+        if !frame.is_application_data() {
+            self.acknowledge_reliable(key,&frame,station_index);
+            return Ok(());
+        }
         let next={
             let rx=self.reliable_rx.entry(key).or_default();
             rx.observe(&frame)
