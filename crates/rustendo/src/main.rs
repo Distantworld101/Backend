@@ -11,6 +11,11 @@ mod nex_secure;
 mod nncs;
 mod npln;
 mod presence;
+mod pokemon_sword;
+mod pokemon_sword_modes;
+mod ldn_mitm;
+mod pia4;
+mod pia4_host;
 mod scsi;
 mod sni_router;
 
@@ -37,6 +42,8 @@ async fn main() -> anyhow::Result<()> {
         Some("nex-auth") => nex_auth::run().await,
         Some("nex-secure") => nex_secure::run().await,
         Some("acnh-api") => acnh_api::run().await,
+        // Sword local wireless is LDN/Pia and deliberately does not use NEX auth.
+        Some("ldn-mitm") => ldn_mitm::run().await,
         // Not part of `all`: it needs its own certificate (NPLN_CERT_FILE/KEY_FILE).
         Some("npln") => npln::run().await,
         Some("acnh-import-designs") => acnh_api::import_designs().await,
