@@ -3,7 +3,7 @@
 //! The LDN control plane is independent of NEX. TCP associations remain open for the lifetime
 //! of a seat. Pia packets are authenticated and decoded after association; game RPCs are opaque.
 use anyhow::{bail, Context};
-use std::{collections::BTreeMap, net::{Ipv4Addr, SocketAddr}, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, net::{Ipv4Addr, SocketAddr}, sync::Arc};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream, UdpSocket}, sync::{mpsc, Mutex}};
 use crate::pokemon_sword;
 
@@ -133,6 +133,12 @@ fn build_sword_trade_advertisement() -> Vec<u8> {
     a
 }
 
+fn encode_hex(data: &[u8]) -> String { data.iter().map(|b| format!("{b:02x}")).collect() }
+fn decode_hex(s: &str) -> anyhow::Result<Vec<u8>> {
+    if s.len()%2!=0 { bail!("hex input must have even length"); }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i+2],16).map_err(Into::into)).collect()
+}
+
 fn crc16_arc(data: &[u8]) -> u16 {
     let mut crc = 0u16;
     for &b in data {
@@ -152,7 +158,7 @@ fn build_network_info(host_ip: Ipv4Addr, host_mac: [u8;6], session_id: [u8;16],
     n[12..16].copy_from_slice(&(app_version as u32).to_le_bytes());
     n[OFF_SESSION_ID..OFF_SESSION_ID+16].copy_from_slice(&session_id);
     n[OFF_HOST_MAC..OFF_HOST_MAC+6].copy_from_slice(&host_mac);
-    let ssid = hex::encode(session_id);
+    let ssid = encode_hex(&session_id);
     n[OFF_SSID] = ssid.len() as u8;
     n[OFF_SSID+1..OFF_SSID+1+ssid.len()].copy_from_slice(ssid.as_bytes());
     n[OFF_CHANNEL..OFF_CHANNEL+2].copy_from_slice(&1i16.to_le_bytes());
@@ -182,10 +188,6 @@ fn make_node_from_connect(payload: &[u8], index: usize, fallback_ip: Ipv4Addr) -
     node[..4].copy_from_slice(&ip.octets().into_iter().rev().collect::<Vec<_>>());
     node[0x0a] = index as u8; node[0x0b] = 1;
     Ok(node)
-}
-
-async fn send_sync(tx: &mpsc::UnboundedSender<Vec<u8>>, info: &[u8]) -> anyhow::Result<()> {
-    tx.send(frame(SYNC_NETWORK, info)?).map_err(|_| anyhow::anyhow!("peer writer closed"))
 }
 
 async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<State>>) -> anyhow::Result<()> {
@@ -245,7 +247,7 @@ pub async fn run() -> anyhow::Result<()> {
     let app_version: u16 = std::env::var("LDN_APP_VERSION").unwrap_or_else(|_| "7".into()).parse()?;
     let session_id: [u8;16] = rand::random();
     let advertise = match std::env::var("LDN_APP_DATA_HEX") {
-        Ok(s) => hex::decode(s.trim())?,
+        Ok(s) => decode_hex(s.trim())?,
         Err(_) => build_sword_trade_advertisement(),
     };
     let network_id = u32::from_le_bytes(advertise.get(0..4).context("Sword advertisement missing network id")?.try_into()?);
