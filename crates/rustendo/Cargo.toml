@@ -8,10 +8,8 @@ license.workspace = true
 [dependencies]
 anyhow = "1"
 argon2 = "0.5"
-aes = "0.8"
-aes-gcm = "0.10"
-crc32fast = "1.4"
-hex = "0.4"
+crc32fast = "1.5"
+ring = "0.17"
 axum = { version = "0.8", features = ["http2"] }
 base64 = "0.22"
 md-5 = "0.10"
