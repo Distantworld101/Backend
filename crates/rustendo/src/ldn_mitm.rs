@@ -165,7 +165,8 @@ fn build_network_info(host_ip: Ipv4Addr, host_mac: [u8;6], session_id: [u8;16],
     n[0x4a] = 3; n[0x4b] = 2; // link level and LDN network type
     n[OFF_SECURITY_MODE..OFF_SECURITY_MODE+2].copy_from_slice(&1u16.to_le_bytes());
     n[OFF_ACCEPT_POLICY] = 0;
-    n[OFF_NODE_COUNT_MAX] = 4; n[OFF_NODE_COUNT] = 1;
+    let max_nodes: u8 = std::env::var("LDN_MAX_PARTICIPANTS").ok().and_then(|v| v.parse().ok()).unwrap_or(2).clamp(2,8);
+    n[OFF_NODE_COUNT_MAX] = max_nodes; n[OFF_NODE_COUNT] = 1;
     let host = node_info(host_ip, host_mac, 0, b"Rustendo", app_version);
     n[OFF_NODES..OFF_NODES+NODE_INFO_SIZE].copy_from_slice(&host);
     for i in 1..MAX_NODES { n[OFF_NODES+i*NODE_INFO_SIZE+0x0a] = i as u8; }
@@ -293,5 +294,47 @@ pub async fn run() -> anyhow::Result<()> {
             },
             Err(e) => tracing::trace!(%peer,error=%e,"Pia datagram ignored"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ldn_zero_run_codec_roundtrips_network_info() {
+        let raw=vec![0u8;NETWORK_INFO_SIZE];
+        let encoded=compress_zeros(&raw);
+        assert!(encoded.len()<raw.len());
+        assert_eq!(decompress_zeros(&encoded,NETWORK_INFO_SIZE).unwrap(),raw);
+        assert!(decompress_zeros(&[0],2).is_err());
+    }
+    #[test]
+    fn scan_response_frame_has_exact_lengths_and_magic() {
+        let raw=vec![0u8;NETWORK_INFO_SIZE];
+        let packet=frame(SCAN_RESP,&raw).unwrap();
+        assert_eq!(u32::from_le_bytes(packet[0..4].try_into().unwrap()),MAGIC);
+        assert_eq!(packet[4],SCAN_RESP);
+        assert_eq!(u16::from_le_bytes([packet[8],packet[9]]) as usize,NETWORK_INFO_SIZE);
+        assert_eq!(decompress_zeros(&packet[HEADER..],NETWORK_INFO_SIZE).unwrap(),raw);
+    }
+    #[test]
+    fn sword_trade_advertisement_has_seed_and_crc() {
+        let a=build_sword_trade_advertisement();
+        assert_eq!(a.len(),0x180);
+        assert_ne!(&a[0..4],&[0,0,0,0]);
+        assert_ne!(&a[12..16],&[0,0,0,0]);
+        assert_eq!(u16::from_le_bytes([a[0x18],a[0x19]]),crc16_arc(&a[0x1a..]));
+        assert_eq!(a[8],5); assert_eq!(a[9],0x18);
+    }
+    #[test]
+    fn network_info_contains_host_and_advertisement() {
+        let ip=Ipv4Addr::new(192,168,1,20); let mac=node_mac(ip);
+        let app=build_sword_trade_advertisement();
+        let info=build_network_info(ip,mac,[7u8;16],&app,60001,7).unwrap();
+        assert_eq!(info.len(),NETWORK_INFO_SIZE);
+        assert_eq!(info[OFF_NODE_COUNT],1);
+        assert_eq!(info[OFF_ADVERTISE_SIZE..OFF_ADVERTISE_SIZE+2],(0x180u16).to_le_bytes());
+        assert_eq!(&info[OFF_ADVERTISE_DATA..OFF_ADVERTISE_DATA+0x180],app.as_slice());
+        assert_eq!(&info[OFF_NODES..OFF_NODES+4],&[20,1,168,192]);
     }
 }
