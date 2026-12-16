@@ -46,7 +46,7 @@ One binary, one subcommand per service. `rustendo all` runs `sni-router`, `nncs`
 | `account`    | Accounts, the sign-in page, BaaS login, JWK Set, app API, `/internal/*` for game servers, BCAT | BaaS `[::]:8002`, page and API `127.0.0.1:8080` |
 | `scsi`       | Cloud saves, one archive per account per title | `[::]:8003` |
 | `nncs`       | NAT check for peer-to-peer titles | UDP `10025`, `10125` |
-| `nex-auth` / `nex-secure` | NEX auth and secure servers for one title (`NEX_GAME=acnh` for Animal Crossing: New Horizons) | `[::]:60000` / `[::]:60001` |
+| `nex-auth` / `nex-secure` | NEX auth and secure servers for supported NEX titles | `[::]:60000` / `[::]:60001` |\n| `ldn-mitm` | IP-hosted Switch LDN discovery/association and Sword Pia v4 packet decoder | UDP/TCP `11452`, UDP `12345` |
 | `acnh-api`   | Animal Crossing: New Horizons' own API (crates/acnh); see [docs/acnh.md](docs/acnh.md) | `[::]:8004` |
 | `npln`       | NPLN for Switch 2 games; see [docs/npln.md](docs/npln.md) | `[::]:8006` |
 
@@ -127,3 +127,11 @@ path. The existing NEX services remain available for other supported titles. Rus
 Sword lobby policy is currently scaffolding only; an LDN discovery/association host and
 Sword Pia v4 message transport still need implementation and retail-client validation.
 See [docs/pokemon-sword.md](docs/pokemon-sword.md).
+
+### Sword LDN host
+
+```sh
+LDN_HOST_IP=192.168.1.20 cargo run -p rustendo -- ldn-mitm
+```
+
+The initial host responds to UDP `Scan`, seats TCP `Connect` requests, sends `SyncNetwork`, and keeps associations open. It decodes/authenticates Pia v4 packets on UDP 12345. The Pia mesh/reliable layer and Sword game-mode RPCs are not complete; see [docs/pokemon-sword.md](docs/pokemon-sword.md).
