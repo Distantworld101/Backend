@@ -17,7 +17,6 @@ const PIA_PORT:u16=12345;
 struct Station {
     ip:Ipv4Addr, mac:[u8;6], index:u8, constant:u64, variable:u32,
     location:Option<Vec<u8>>, update_acked:u32, joined:bool,
-    last_mesh:Instant,
 }
 
 pub struct Pia4Host {
@@ -113,7 +112,7 @@ impl Pia4Host {
     pub fn seat(&mut self,ip:Ipv4Addr,mac:[u8;6],index:u8) {
         let constant=constant_id(mac);
         self.stations.insert(ip,Station{ip,mac,index,constant,variable:0,location:None,
-            update_acked:0,joined:false,last_mesh:Instant::now()-Duration::from_secs(3)});
+            update_acked:0,joined:false});
         self.sequence=self.sequence.wrapping_add(1);
         tracing::info!(%ip,index,"Pia v4 station seated");
     }
@@ -269,5 +268,34 @@ impl Pia4Host {
             _=>{}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sword_station_location_roundtrips_ids() {
+        let ip=Ipv4Addr::new(192,168,1,10);
+        let loc=station_location(ip,0x1122334455667788,0xaabbccdd,0x01020304);
+        let (size,constant,variable)=parse_station_location(&loc).unwrap();
+        assert_eq!(size,loc.len());
+        assert_eq!(constant,0x1122334455667788);
+        assert_eq!(variable,0xaabbccdd);
+    }
+    #[test]
+    fn local_update_and_two_station_mesh_response_have_expected_sizes() {
+        let host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),[2,0,192,168,1,10]);
+        let update=host.local_update();
+        assert_eq!(update.len(),0x30+8*9+1);
+        assert_eq!(&update[..4],&[1,0x11,73,0]);
+        let mut host=host;
+        host.seat(Ipv4Addr::new(192,168,1,11),[2,0,192,168,1,11],1);
+        let st=host.stations.get_mut(&Ipv4Addr::new(192,168,1,11)).unwrap();
+        st.location=Some(station_location(st.ip,st.constant,0x1234,0x5678));
+        st.joined=true;
+        let response=host.join_response(1,0x12345678);
+        assert_eq!(response.len(),0x10+2*64+4);
+        assert_eq!(response[0],2);
     }
 }
