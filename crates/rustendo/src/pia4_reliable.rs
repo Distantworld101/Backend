@@ -59,6 +59,7 @@ impl ReliableRx {
         if !frame.is_application_data() || frame.sequence==0 || frame.sequence==u16::MAX {
             return None;
         }
+        if self.next_sequence.is_none() && frame.flags&0x08==0 { return None; }
         let next=self.next_sequence.get_or_insert(frame.sequence);
         if frame.sequence==*next {
             *next=next.wrapping_add(1);
@@ -89,12 +90,14 @@ pub fn build_ack_frame(stream_id:u8,next_sequence:u16,destination:Option<u64>,
                        station_index:Option<u8>)->Vec<u8> {
     let mut ack=vec![0u8;ACK_SIZE];
     let entry=[stream_id];
-    let start=match station_index {
-        Some(index) if index<8 => index as usize*19,
-        Some(_) => ACK_SIZE,
-        None => 0,
+    let slots=match station_index {
+        // BroadcastReliableProtocol has max_total=8: all eight station slots carry the
+        // same stream acknowledgement; the remaining 24 slots stay zero.
+        Some(_) => 0..8,
+        None => 0..32,
     };
-    if start<ACK_SIZE {
+    for slot in slots {
+        let start=slot*19;
         ack[start]=entry[0];
         ack[start+1..start+3].copy_from_slice(&next_sequence.to_be_bytes());
         // 16-byte selective-ack mask is zero: only contiguous data is acknowledged.
@@ -104,7 +107,7 @@ pub fn build_ack_frame(stream_id:u8,next_sequence:u16,destination:Option<u64>,
     out.push(stream_id);
     out.extend_from_slice(&(ACK_SIZE as u16).to_be_bytes());
     out.extend_from_slice(&u16::MAX.to_be_bytes());
-    out.extend_from_slice(&next_sequence.to_be_bytes());
+    out.extend_from_slice(&1u16.to_be_bytes());
     out.push(if destination.is_some(){1}else{0});
     if let Some(id)=destination { out.extend_from_slice(&id.to_be_bytes()); }
     out.extend_from_slice(&ack);
@@ -153,15 +156,18 @@ mod tests {
     }
 
     #[test]
-    fn ack_payload_has_exact_v4_shape_and_station_slot() {
+    fn ack_payload_has_exact_v4_shape_and_broadcast_station_slots() {
         let ack=build_ack_frame(7,9,Some(0x1122334455667788),Some(2));
         assert_eq!(ack.len(),9+8+ACK_SIZE);
         assert_eq!(ack[0],0);
         assert_eq!(u16::from_be_bytes([ack[2],ack[3]]) as usize,ACK_SIZE);
         assert_eq!(u16::from_be_bytes([ack[4],ack[5]]),u16::MAX);
         assert_eq!(ack[8],1);
-        let slot=9+8+2*19;
-        assert_eq!(ack[slot],7);
-        assert_eq!(u16::from_be_bytes([ack[slot+1],ack[slot+2]]),9);
+        for index in 0..8 {
+            let slot=9+8+index*19;
+            assert_eq!(ack[slot],7);
+            assert_eq!(u16::from_be_bytes([ack[slot+1],ack[slot+2]]),9);
+        }
+        assert_eq!(ack[9+8+8*19],0);
     }
 }
