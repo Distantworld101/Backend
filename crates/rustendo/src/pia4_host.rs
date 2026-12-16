@@ -29,7 +29,7 @@ struct PendingReliable {
 }
 
 pub struct Pia4Host {
-    network_id:u32, session_key:[u8;16], host_ip:Ipv4Addr, host_mac:[u8;6], relay_mode:bool,
+    network_id:u32, session_key:[u8;16], host_ip:Ipv4Addr, host_mac:[u8;6], mode:crate::pokemon_sword_modes::GameMode, relay_mode:bool,
     host_constant:u64, host_variable:u32, service_variable:u32, local_network_id:u32,
     host_location:Vec<u8>, stations:BTreeMap<Ipv4Addr,Station>,
     reliable_rx:BTreeMap<(Ipv4Addr,u8,u32),crate::pia4_reliable::ReliableRx>,
@@ -126,13 +126,13 @@ fn station_entry(location:&[u8],index:u8)->Vec<u8> {
 }
 
 impl Pia4Host {
-    pub fn new(network_id:u32,session_key:[u8;16],host_ip:Ipv4Addr,host_mac:[u8;6],relay_mode:bool)->Self {
+    pub fn new(network_id:u32,session_key:[u8;16],host_ip:Ipv4Addr,host_mac:[u8;6],mode:crate::pokemon_sword_modes::GameMode,relay_mode:bool)->Self {
         let host_constant=constant_id(host_mac);
         let host_variable=random_u32();
         let service_variable=service_variable_id(host_mac);
         let local_network_id=random_u32();
         let host_location=station_location(host_ip,host_constant,host_variable,service_variable);
-        Self {network_id,session_key,host_ip,host_mac,relay_mode,host_constant,host_variable,service_variable,
+        Self {network_id,session_key,host_ip,host_mac,mode,relay_mode,host_constant,host_variable,service_variable,
             local_network_id,host_location,stations:BTreeMap::new(),reliable_rx:BTreeMap::new(),mesh_rx:BTreeMap::new(),reliable_tx:BTreeMap::new(),reliable_pending:BTreeMap::new(),sync_rounds:BTreeMap::new(),sequence:1,mesh_counter:0,
             last_update:Instant::now()-Duration::from_secs(1),last_mesh:Instant::now()}
     }
@@ -284,7 +284,7 @@ impl Pia4Host {
         }
         let targets=relay_targets(&self.stations,sender_ip,message.destination,message.protocol,message.port);
         if targets.is_empty() {
-            tracing::trace!(%sender_ip, destination=message.destination, protocol=message.protocol,
+            tracing::trace!(%sender_ip, mode=?self.mode, destination=message.destination, protocol=message.protocol,
                 "Pia relay has no matching peer");
             return Ok(());
         }
@@ -432,7 +432,7 @@ impl Pia4Host {
                 }
             }
         }
-        tracing::trace!(%ip,station_index,protocol=message.protocol,port=message.port,
+        tracing::trace!(%ip,mode=?self.mode,station_index,protocol=message.protocol,port=message.port,
             stream=frame.stream_id,sequence=frame.sequence,"Sword reliable frame handled");
         Ok(())
     }
@@ -538,7 +538,7 @@ mod tests {
     }
     #[test]
     fn pia_relay_routes_unicast_by_station_id_and_broadcast_to_other_peers() {
-        let mut host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),[2,0,192,168,1,10],false);
+        let mut host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),[2,0,192,168,1,10],crate::pokemon_sword_modes::GameMode::LinkTrade,false);
         let a=Ipv4Addr::new(192,168,1,11);
         let b=Ipv4Addr::new(192,168,1,12);
         host.seat(a,a,[2,0,192,168,1,11],1).unwrap();
@@ -554,7 +554,7 @@ mod tests {
     fn relay_mode_advertises_host_address_for_remote_station() {
         let host_ip=Ipv4Addr::new(203,0,113,10);
         let peer_ip=Ipv4Addr::new(198,51,100,20);
-        let mut host=Pia4Host::new(0x12345678,[7;16],host_ip,[2,0,203,0,113,10],true);
+        let mut host=Pia4Host::new(0x12345678,[7;16],host_ip,[2,0,203,0,113,10],crate::pokemon_sword_modes::GameMode::LinkTrade,true);
         host.seat(peer_ip,host_ip,[2,0,198,51,100,20],1).unwrap();
         let update=host.local_update();
         assert_eq!(&update[0x30+9..0x30+13],&host_ip.octets());
