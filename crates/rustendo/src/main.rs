@@ -24,7 +24,7 @@ mod sni_router;
 use rustendo_common::{datastore, http, keys, store, util};
 use rustendo_acnh as acnh_api; // crates/acnh
 
-const USAGE: &str = "usage: rustendo <sni-router|nncs|dauth|account|scsi|all|nex-auth|nex-secure|acnh-api|npln|acnh-import-designs <folder>|acnh-import-dream <folder>|acnh-extract <romfs> [out]>";
+const USAGE: &str = "usage: rustendo <sni-router|nncs|dauth|account|scsi|all|nex-auth|nex-secure|acnh-api|npln|ldn-mitm|acnh-import-designs <folder>|acnh-import-dream <folder>|acnh-extract <romfs> [out]>";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
