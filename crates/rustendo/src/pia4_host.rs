@@ -558,6 +558,10 @@ impl Pia4Host {
                     self.handle_reliable(socket,src_ip,constant,&m).await?;
                     self.relay_message(socket,src_ip,&m).await?;
                 }
+                0x84 => {
+                    self.handle_broadcast(socket,src_ip,constant,&m).await?;
+                    self.relay_message(socket,src_ip,&m).await?;
+                }
                 MESH_PROTOCOL if m.port==1 => {
                     self.handle_mesh_reliable(socket,src_ip,constant,&m).await?;
                     self.relay_message(socket,src_ip,&m).await?;
