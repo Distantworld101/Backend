@@ -249,13 +249,16 @@ pub async fn run() -> anyhow::Result<()> {
     let relay_mode = std::env::var("LDN_PIA_RELAY").map(|v| matches!(v.as_str(),"1"|"true"|"yes")).unwrap_or(false);
     let mode = std::env::var("LDN_MODE").unwrap_or_else(|_| "link-trade".into());
     let default_scene = match mode.as_str() {
-        "link-trade" => crate::pokemon_sword_modes::LINK_TRADE_LDN_SCENE,
-        "max-raid" => crate::pokemon_sword_modes::MAX_RAID_LDN_SCENE,
-        "dynamax-adventure" => crate::pokemon_sword_modes::DYNAMAX_ADVENTURE_LDN_SCENE,
-        _ => bail!("LDN_MODE must be link-trade, max-raid, or dynamax-adventure"),
+        "link-trade" => Some(crate::pokemon_sword_modes::LINK_TRADE_LDN_SCENE),
+        "max-raid" => Some(crate::pokemon_sword_modes::MAX_RAID_LDN_SCENE),
+        "dynamax-adventure" => Some(crate::pokemon_sword_modes::DYNAMAX_ADVENTURE_LDN_SCENE),
+        "link-battle" => None, // No verified Sword 1.3.2 local scene id is published here.
+        _ => bail!("LDN_MODE must be link-trade, link-battle, max-raid, or dynamax-adventure"),
     };
-    let scene: u16 = std::env::var("LDN_SCENE_ID").ok()
-        .map(|v| v.parse()).transpose()?.unwrap_or(default_scene);
+    let configured_scene: Option<u16> = std::env::var("LDN_SCENE_ID").ok()
+        .map(|v| v.parse()).transpose()?;
+    let scene=configured_scene.or(default_scene)
+        .context("link-battle requires an explicit, capture-verified LDN_SCENE_ID")?;
     let host_name = std::env::var("LDN_HOST_NAME").unwrap_or_else(|_| "Rustendo".into());
     let host_name = host_name.as_bytes();
     let app_version: u16 = std::env::var("LDN_APP_VERSION").unwrap_or_else(|_| "7".into()).parse()?;
