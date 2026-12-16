@@ -39,6 +39,9 @@ impl ReliableFrame {
             let mut decoded=Vec::new();
             flate2::read::ZlibDecoder::new(payload.as_slice())
                 .take(0x580).read_to_end(&mut decoded)?;
+            if decoded.len()>MAX_PAYLOAD.saturating_sub(count*8) {
+                bail!("inflated Pia reliable payload exceeds v4 receive budget");
+            }
             payload=decoded;
         }
         Ok(Self{flags,stream_id,sequence,lowest_pending,destinations,payload})
