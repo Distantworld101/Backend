@@ -19,6 +19,29 @@ pub const SWSH_SYNC_MESSAGE_ID: u16 = 2_000;
 pub const DYNAMAX_ADVENTURE_LOBBY_HOLDER_ID: u16 = 7_000;
 pub const DYNAMAX_ADVENTURE_STAGE_HOLDER_ID: u16 = 8_000;
 
+/// Known Sword/Shield sync-framework message ids observed during the Pia ping handshake.
+pub const SYNC_PING_MESSAGE_ID:u32=97;
+pub const BLOCK_MESSAGE_ID:u32=60_000;
+
+/// Produces only the byte-exact, documented framework handshake answers. Other game payloads
+/// are intentionally left for peer relay or a title-specific handler with a captured schema.
+pub fn sync_handshake_responses(protocol:u8,port:u32,payload:&[u8])->Vec<(u8,u32,Vec<u8>)> {
+    if payload.len()<6 { return Vec::new(); }
+    let id=u32::from_le_bytes(payload[..4].try_into().unwrap());
+    let body=&payload[4..];
+    match (protocol,port,id,body) {
+        (0x7c,0,SYNC_PING_MESSAGE_ID,[0x0a,0x00]) =>
+            vec![(0x7c,0,[&SYNC_PING_MESSAGE_ID.to_le_bytes()[..], &[0x12,0x00]].concat())],
+        (0x7c,0,SYNC_PING_MESSAGE_ID,[0x12,0x00]) =>
+            vec![(0x7c,0,[&SYNC_PING_MESSAGE_ID.to_le_bytes()[..], &[0x1a,0x00]].concat())],
+        (0x7c,0,BLOCK_MESSAGE_ID,[0x0a,0x00]) => vec![
+            (0x7c,0,[&BLOCK_MESSAGE_ID.to_le_bytes()[..], &[0x12,0x00]].concat()),
+            (0x80,0,[&BLOCK_MESSAGE_ID.to_le_bytes()[..], &[0x12,0x02,0x08,0x01]].concat()),
+        ],
+        _=>Vec::new(),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkBattleFormat {
     Single,
@@ -262,6 +285,18 @@ mod tests {
 
     fn lobby(mode: GameMode) -> SwordLobby {
         SwordLobby::create(mode, 1, "host", None).unwrap()
+    }
+
+    #[test]
+    fn sync_ping_handshake_uses_documented_wire_answers() {
+        let ping=[97u32.to_le_bytes().as_slice(), &[0x0a,0x00]].concat();
+        let answer=sync_handshake_responses(0x7c,0,&ping);
+        assert_eq!(answer.len(),1);
+        assert_eq!(answer[0],(0x7c,0,[97u32.to_le_bytes().as_slice(), &[0x12,0x00]].concat()));
+        let block=[60_000u32.to_le_bytes().as_slice(), &[0x0a,0x00]].concat();
+        let answers=sync_handshake_responses(0x7c,0,&block);
+        assert_eq!(answers.len(),2);
+        assert_eq!(answers[1].0,0x80);
     }
 
     #[test]
