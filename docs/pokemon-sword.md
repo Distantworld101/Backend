@@ -53,3 +53,7 @@ This is an initial server transport implementation, not end-to-end Sword multipl
 Do not advertise this as complete or retail-verified until two Sword 1.3.2 clients complete discovery, TCP association, Pia 0x14/0x24 station establishment, reliable message exchange and the selected game mode.
 
 The shared NEX services remain separate and unchanged for other games.
+
+## Protocol references
+
+The v4 reliable-window, broadcast-transfer, and Sword/Shield game-message layouts are cross-checked against the public [pokeldn Pia documentation](https://decryptu.github.io/pokeldn/pia.html), [Sword/Shield session notes](https://decryptu.github.io/pokeldn/swsh_session.html), [Link Trade protocol notes](https://decryptu.github.io/pokeldn/swsh_trade.html), and [Max Raid protocol notes](https://decryptu.github.io/pokeldn/swsh_raid.html). Those references are protocol research, not evidence that this backend has passed retail-client validation.
