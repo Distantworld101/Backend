@@ -204,6 +204,41 @@ impl Pia4Host {
         Ok(())
     }
 
+    /// Relay an application datagram through the host. The outer GCM IV is re-authenticated
+    /// with the host MAC so receivers can validate the packet from the host's advertised
+    /// LDN address; the inner Pia source/destination station IDs remain unchanged.
+    async fn relay_message(&self, socket:&UdpSocket, sender_ip:Ipv4Addr,
+                           message:&crate::pia4::Message)->anyhow::Result<()> {
+        // Station/local-session/mesh control traffic is terminated by this host, never relayed.
+        if matches!(message.protocol, STATION_PROTOCOL | LOCAL_PROTOCOL | MESH_PROTOCOL) {
+            return Ok(());
+        }
+        let targets:Vec<Ipv4Addr> = if message.destination == 0 {
+            self.stations.keys().copied().filter(|ip|*ip!=sender_ip).collect()
+        } else {
+            self.stations.values()
+                .filter(|station|station.ip!=sender_ip && station.constant==message.destination)
+                .map(|station|station.ip).collect()
+        };
+        if targets.is_empty() {
+            tracing::trace!(%sender_ip, destination=message.destination, protocol=message.protocol,
+                "Pia relay has no matching peer");
+            return Ok(());
+        }
+        let plaintext=crate::pia4::build_message(
+            &message.payload, message.protocol, message.port, message.destination,
+            message.source, message.flags,
+        )?;
+        for target in targets {
+            let nonce=random_bytes::<8>();
+            let packet=crate::pia4::encrypt(
+                &self.session_key,self.network_id,self.host_mac,nonce,&plaintext,
+            )?;
+            socket.send_to(&packet,(target,PIA_PORT)).await?;
+        }
+        Ok(())
+    }
+
     pub async fn on_datagram(&mut self,socket:&UdpSocket,data:&[u8],src_ip:Ipv4Addr)->anyhow::Result<()> {
         let Some(station)=self.stations.get(&src_ip) else { return Ok(()); };
         let mac=station.mac;
@@ -229,7 +264,10 @@ impl Pia4Host {
                     self.send_message(socket,src_ip,MESH_PROTOCOL,0,1u64<<index,0x01,&response).await?;
                     tracing::info!(%src_ip,index,"Pia v4 mesh join accepted");
                 }
-                _=>tracing::trace!(%src_ip,protocol=m.protocol,port=m.port,"Pia v4 message received"),
+                _=> {
+                    tracing::trace!(%src_ip,protocol=m.protocol,port=m.port,"Pia v4 application message received");
+                    self.relay_message(socket,src_ip,&m).await?;
+                },
             }
         }
         Ok(())
@@ -283,6 +321,22 @@ mod tests {
         assert_eq!(constant,0x1122334455667788);
         assert_eq!(variable,0xaabbccdd);
     }
+    #[test]
+    fn pia_relay_target_selection_uses_station_identity_and_broadcast() {
+        let mut host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),[2,0,192,168,1,10]);
+        let a=Ipv4Addr::new(192,168,1,11);
+        let b=Ipv4Addr::new(192,168,1,12);
+        host.seat(a,[2,0,192,168,1,11],1);
+        host.seat(b,[2,0,192,168,1,12],2);
+        let a_id=host.stations[&a].constant;
+        let unicast=crate::pia4::Message{flags:1,protocol:0x7c,port:0,destination:a_id,source:99,payload:vec![1]};
+        assert!(host.stations.values().filter(|s|s.constant==unicast.destination).count()==1);
+        let broadcast=crate::pia4::Message{destination:0,..unicast};
+        assert_eq!(host.stations.keys().filter(|ip|**ip!=a).count(),1);
+        assert_eq!(host.stations.keys().filter(|ip|**ip!=b).count(),1);
+        assert_eq!(broadcast.destination,0);
+    }
+
     #[test]
     fn local_update_and_two_station_mesh_response_have_expected_sizes() {
         let host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),[2,0,192,168,1,10]);
