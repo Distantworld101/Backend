@@ -509,6 +509,17 @@ mod tests {
     }
 
     #[test]
+    fn relay_mode_advertises_host_address_for_remote_station() {
+        let host_ip=Ipv4Addr::new(203,0,113,10);
+        let peer_ip=Ipv4Addr::new(198,51,100,20);
+        let mut host=Pia4Host::new(0x12345678,[7;16],host_ip,[2,0,203,0,113,10],true);
+        host.seat(peer_ip,host_ip,[2,0,198,51,100,20],1).unwrap();
+        let update=host.local_update();
+        assert_eq!(&update[0x30+9..0x30+13],&host_ip.octets());
+        assert_eq!(host.station_addr(peer_ip).ip(),std::net::IpAddr::V4(peer_ip));
+    }
+
+    #[test]
     fn local_update_and_two_station_mesh_response_have_expected_sizes() {
         let host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),[2,0,192,168,1,10],false);
         let update=host.local_update();
