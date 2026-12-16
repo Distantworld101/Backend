@@ -224,12 +224,9 @@ impl Pia4Host {
                 MESH_PROTOCOL if m.port==0 && m.payload.first()==Some(&JOIN_REQUEST) => {
                     let ack_id=last_ack_id(&m.payload);
                     self.send_message(socket,src_ip,STATION_PROTOCOL,0,0,0x01,&ack(ack_id)).await?;
-                    let response={
-                        let st=self.stations.get_mut(&src_ip).context("unknown Pia station")?;
-                        st.joined=true;
-                        self.mesh_counter=self.mesh_counter.wrapping_add(1);
-                        self.join_response(index,random_u32())
-                    };
+                    { let st=self.stations.get_mut(&src_ip).context("unknown Pia station")?; st.joined=true; }
+                    self.mesh_counter=self.mesh_counter.wrapping_add(1);
+                    let response=self.join_response(index,random_u32());
                     self.send_message(socket,src_ip,MESH_PROTOCOL,0,1u64<<index,0x01,&response).await?;
                     tracing::info!(%src_ip,index,"Pia v4 mesh join accepted");
                 }
