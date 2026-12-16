@@ -147,7 +147,7 @@ fn crc16_arc(data: &[u8]) -> u16 {
 }
 
 fn build_network_info(host_ip: Ipv4Addr, host_mac: [u8;6], session_id: [u8;16],
-                      advertise: &[u8], scene: u16, app_version: u16) -> anyhow::Result<Vec<u8>> {
+                      advertise: &[u8], scene: u16, app_version: u16, host_name: &[u8]) -> anyhow::Result<Vec<u8>> {
     if advertise.len() > 0x180 { bail!("Sword advertisement exceeds 0x180 bytes"); }
     let mut n = vec![0u8; NETWORK_INFO_SIZE];
     n[0..8].copy_from_slice(&u64::from_str_radix(pokemon_sword::TITLE_ID,16)?.to_le_bytes());
@@ -165,7 +165,7 @@ fn build_network_info(host_ip: Ipv4Addr, host_mac: [u8;6], session_id: [u8;16],
     n[OFF_ACCEPT_POLICY] = 0;
     let max_nodes: u8 = std::env::var("LDN_MAX_PARTICIPANTS").ok().and_then(|v| v.parse().ok()).unwrap_or(2).clamp(2,8);
     n[OFF_NODE_COUNT_MAX] = max_nodes; n[OFF_NODE_COUNT] = 1;
-    let host = node_info(host_ip, host_mac, 0, b"Rustendo", app_version);
+    let host = node_info(host_ip, host_mac, 0, host_name, app_version);
     n[OFF_NODES..OFF_NODES+NODE_INFO_SIZE].copy_from_slice(&host);
     for i in 1..MAX_NODES { n[OFF_NODES+i*NODE_INFO_SIZE+0x0a] = i as u8; }
     n[OFF_ADVERTISE_SIZE..OFF_ADVERTISE_SIZE+2].copy_from_slice(&(advertise.len() as u16).to_le_bytes());
@@ -246,7 +246,17 @@ async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<Stat
 pub async fn run() -> anyhow::Result<()> {
     let host_ip: Ipv4Addr = std::env::var("LDN_HOST_IP").context("set LDN_HOST_IP to the LAN IPv4 address advertised to Switch clients")?.parse()?;
     let host_mac = node_mac(host_ip);
-    let scene: u16 = std::env::var("LDN_SCENE_ID").unwrap_or_else(|_| "60001".into()).parse()?;
+    let mode = std::env::var("LDN_MODE").unwrap_or_else(|_| "link-trade".into());
+    let default_scene = match mode.as_str() {
+        "link-trade" => crate::pokemon_sword_modes::LINK_TRADE_LDN_SCENE,
+        "max-raid" => crate::pokemon_sword_modes::MAX_RAID_LDN_SCENE,
+        "dynamax-adventure" => crate::pokemon_sword_modes::DYNAMAX_ADVENTURE_LDN_SCENE,
+        _ => bail!("LDN_MODE must be link-trade, max-raid, or dynamax-adventure"),
+    };
+    let scene: u16 = std::env::var("LDN_SCENE_ID").ok()
+        .map(|v| v.parse()).transpose()?.unwrap_or(default_scene);
+    let host_name = std::env::var("LDN_HOST_NAME").unwrap_or_else(|_| "Rustendo".into());
+    let host_name = host_name.as_bytes();
     let app_version: u16 = std::env::var("LDN_APP_VERSION").unwrap_or_else(|_| "7".into()).parse()?;
     let mut session_id = [0u8;16];
     session_id[..8].copy_from_slice(&crate::util::random_u64().to_le_bytes());
@@ -258,13 +268,31 @@ pub async fn run() -> anyhow::Result<()> {
     let network_id = u32::from_le_bytes(advertise.get(0..4).context("Sword advertisement missing network id")?.try_into()?);
     let seed = u32::from_le_bytes(advertise.get(12..16).context("Sword advertisement missing session seed")?.try_into()?);
     let key = crate::pia4::session_key(pokemon_sword::PIA_GAME_KEY.as_bytes().try_into().expect("16-byte game key"), seed);
-    let info = build_network_info(host_ip, host_mac, session_id, &advertise, scene, app_version)?;
+    let info = build_network_info(host_ip, host_mac, session_id, &advertise, scene, app_version, host_name)?;
     let state = Arc::new(Mutex::new(State { info, seats: BTreeMap::new(), next_id: 0 }));
     let bind = std::env::var("LDN_BIND").unwrap_or_else(|_| "0.0.0.0".into());
     let udp = UdpSocket::bind((bind.as_str(), PORT)).await.context("bind LDN UDP discovery :11452")?;
     let tcp = TcpListener::bind((bind.as_str(), PORT)).await.context("bind LDN TCP association :11452")?;
     let pia = UdpSocket::bind((bind.as_str(), PIA_PORT)).await.context("bind Pia UDP :12345")?;
     let pia_host = Arc::new(Mutex::new(crate::pia4_host::Pia4Host::new(network_id,key,host_ip,host_mac)));
+    // Presence is opt-in because this process needs an authenticated account-service identity.
+    // It is deliberately title-scoped and does not read or modify NEX_TITLE_ID.
+    let presence_pid = std::env::var("LDN_HOST_PLAYER_ID").ok()
+        .map(|v| v.parse::<u64>()).transpose()?;
+    let presence = crate::presence::start_for_title(pokemon_sword::TITLE_ID, |_, _| {})?;
+    if let (Some(pid), Some(reporter)) = (presence_pid, presence.as_ref()) {
+        reporter.set(pid, true);
+        tracing::info!(pid, "Sword host presence enabled");
+    } else if presence_pid.is_none() {
+        tracing::info!("Sword presence disabled; set LDN_HOST_PLAYER_ID to report the host account");
+    }
+    struct PresenceGuard(Option<(crate::presence::Presence, u64)>);
+    impl Drop for PresenceGuard {
+        fn drop(&mut self) {
+            if let Some((reporter, pid)) = self.0.take() { reporter.set(pid, false); }
+        }
+    }
+    let _presence_guard = PresenceGuard(presence_pid.zip(presence.clone()).map(|(pid, reporter)| (reporter, pid)));
     tracing::info!(%host_ip, scene, app_version, "Sword LDN/Pia host listening on UDP+TCP :11452 and UDP :12345");
     let s1 = state.clone();
     tokio::spawn(async move {
