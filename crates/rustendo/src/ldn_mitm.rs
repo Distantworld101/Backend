@@ -1,7 +1,7 @@
-//! IP-hosted ldn_mitm discovery/association plus Sword Pia v4 receive path.
+//! IP-hosted ldn_mitm discovery/association plus Sword Pia v4 station and mesh bootstrap.
 //!
 //! The LDN control plane is independent of NEX. TCP associations remain open for the lifetime
-//! of a seat. Pia packets are authenticated and decoded after association; game RPCs are opaque.
+//! of a seat. Pia reliable windows and game-mode RPC handlers remain follow-up work.
 use anyhow::{bail, Context};
 use std::{collections::BTreeMap, net::{Ipv4Addr, SocketAddr}, sync::Arc};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream, UdpSocket}, sync::{mpsc, Mutex}};
