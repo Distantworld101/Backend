@@ -373,13 +373,7 @@ impl Pia4Host {
             ack.extend_from_slice(&ack_id.to_be_bytes());
             self.send_message(socket,ip,STATION_PROTOCOL,0,station_constant,0x09,&ack).await?;
         }
-        if frame.payload.first()==Some(&0x04) {
-            let reply=crate::pia4_reliable::build_data_frame(
-                frame.stream_id,1,1,&[],&[0x08,station_index],true,
-            )?;
-            self.send_message(socket,ip,MESH_PROTOCOL,1,1u64<<station_index,0x09,&reply).await?;
-            if let Some(station)=self.stations.get_mut(&ip) { station.joined=false; }
-        }
+        // Other mesh control messages are relayed; version-4 leave/migration responses are not synthesized here.
         Ok(())
     }
 
