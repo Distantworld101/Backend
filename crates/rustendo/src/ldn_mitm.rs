@@ -163,7 +163,14 @@ fn build_network_info(host_ip: Ipv4Addr, host_mac: [u8;6], session_id: [u8;16],
     n[0x4a] = 3; n[0x4b] = 2; // link level and LDN network type
     n[OFF_SECURITY_MODE..OFF_SECURITY_MODE+2].copy_from_slice(&1u16.to_le_bytes());
     n[OFF_ACCEPT_POLICY] = 0;
-    let max_nodes: u8 = std::env::var("LDN_MAX_PARTICIPANTS").ok().and_then(|v| v.parse().ok()).unwrap_or(2).clamp(2,8);
+    // The backend is a virtual LDN node, not a game participant. Reserve one node
+    // for it and allow the normal player count to join by default.
+    let default_max=match std::env::var("LDN_MODE").as_deref().unwrap_or("link-trade") {
+        "max-raid" | "dynamax-adventure" | "link-battle" => 5,
+        _ => 3,
+    };
+    let max_nodes: u8 = std::env::var("LDN_MAX_PARTICIPANTS").ok()
+        .and_then(|v| v.parse().ok()).unwrap_or(default_max).clamp(2,8);
     n[OFF_NODE_COUNT_MAX] = max_nodes; n[OFF_NODE_COUNT] = 1;
     let host = node_info(host_ip, host_mac, 0, host_name, app_version);
     n[OFF_NODES..OFF_NODES+NODE_INFO_SIZE].copy_from_slice(&host);
