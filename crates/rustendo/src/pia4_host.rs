@@ -32,6 +32,10 @@ pub struct Pia4Host {
     network_id:u32, session_key:[u8;16], host_ip:Ipv4Addr, host_mac:[u8;6], mode:crate::pokemon_sword_modes::GameMode, relay_mode:bool,
     host_constant:u64, host_variable:u32, service_variable:u32, local_network_id:u32,
     host_location:Vec<u8>, stations:BTreeMap<Ipv4Addr,Station>,
+    broadcast_rx:BTreeMap<(Ipv4Addr,u32),crate::pia4_broadcast::Receiver>,
+    broadcast_tx:BTreeMap<(Ipv4Addr,u32),crate::pia4_broadcast::Sender>,
+    broadcast_last:BTreeMap<(Ipv4Addr,u32),Instant>, peer_snapshots:BTreeMap<Ipv4Addr,Vec<u8>>,
+    host_snapshot:Option<Vec<u8>>,
     reliable_rx:BTreeMap<(Ipv4Addr,u8,u32),crate::pia4_reliable::ReliableRx>,
     mesh_rx:BTreeMap<(Ipv4Addr,u32),crate::pia4_reliable::ReliableRx>,
     reliable_tx:BTreeMap<(Ipv4Addr,u8,u32,u8),u16>,
@@ -45,6 +49,18 @@ fn constant_id(mac:[u8;6])->u64 {
     ((mac[3] as u64)<<32)|((mac[1] as u64)<<24)|((mac[0] as u64)<<16)
 }
 fn service_variable_id(mac:[u8;6])->u32 { crc32fast::hash(&mac) }
+fn env_hex(name:&str)->Option<Vec<u8>> {
+    let value=std::env::var(name).ok()?;
+    if value.len()%2!=0 { tracing::warn!("{name} must contain an even number of hex digits"); return None; }
+    let mut out=Vec::with_capacity(value.len()/2);
+    for i in (0..value.len()).step_by(2) {
+        match u8::from_str_radix(&value[i..i+2],16) {
+            Ok(byte)=>out.push(byte),
+            Err(_)=>{tracing::warn!("{name} contains non-hexadecimal data");return None;}
+        }
+    }
+    Some(out)
+}
 fn random_u32()->u32 { crate::util::random_u64() as u32 }
 fn random_bytes<const N:usize>()->[u8;N] {
     let mut out=[0u8;N]; let mut off=0;
@@ -136,8 +152,19 @@ impl Pia4Host {
         let service_variable=service_variable_id(host_mac);
         let local_network_id=random_u32();
         let host_location=station_location(host_ip,host_constant,host_variable,service_variable);
+        let host_snapshot=env_hex("LDN_HOST_SNAPSHOT_HEX").and_then(|bytes| {
+            if bytes.len()==3456 {Some(bytes)} else {
+                tracing::warn!(length=bytes.len(),"LDN_HOST_SNAPSHOT_HEX must be exactly 3456 bytes");
+                None
+            }
+        });
+        if host_snapshot.is_none() {
+            tracing::info!("Link Trade host snapshot disabled; set LDN_HOST_SNAPSHOT_HEX to a valid 3456-byte retail snapshot");
+        }
         Self {network_id,session_key,host_ip,host_mac,mode,relay_mode,host_constant,host_variable,service_variable,
-            local_network_id,host_location,stations:BTreeMap::new(),reliable_rx:BTreeMap::new(),mesh_rx:BTreeMap::new(),reliable_tx:BTreeMap::new(),reliable_pending:BTreeMap::new(),sync_rounds:BTreeMap::new(),sequence:1,mesh_counter:0,
+            local_network_id,host_location,stations:BTreeMap::new(),broadcast_rx:BTreeMap::new(),broadcast_tx:BTreeMap::new(),
+            broadcast_last:BTreeMap::new(),peer_snapshots:BTreeMap::new(),host_snapshot,
+            reliable_rx:BTreeMap::new(),mesh_rx:BTreeMap::new(),reliable_tx:BTreeMap::new(),reliable_pending:BTreeMap::new(),sync_rounds:BTreeMap::new(),sequence:1,mesh_counter:0,
             last_update:Instant::now()-Duration::from_secs(1),last_mesh:Instant::now()}
     }
 
@@ -160,6 +187,10 @@ impl Pia4Host {
             self.reliable_tx.retain(|(peer,_,_,_),_|*peer!=ip);
             self.reliable_pending.retain(|(peer,_,_,_),_|*peer!=ip);
             self.sync_rounds.retain(|(peer,_),_|*peer!=ip);
+            self.broadcast_rx.retain(|(peer,_),_|*peer!=ip);
+            self.broadcast_tx.retain(|(peer,_),_|*peer!=ip);
+            self.broadcast_last.retain(|(peer,_),_|*peer!=ip);
+            self.peer_snapshots.remove(&ip);
             self.sequence=self.sequence.wrapping_add(1);
         }
     }
@@ -377,6 +408,44 @@ impl Pia4Host {
             pending.is_empty()
         } else { false };
         if empty { self.reliable_pending.remove(&key); }
+    }
+
+    async fn handle_broadcast(&mut self,socket:&UdpSocket,ip:Ipv4Addr,station_constant:u64,
+                              message:&crate::pia4::Message)->anyhow::Result<()> {
+        if message.port==0 {
+            if let Some(sender)=self.broadcast_tx.get_mut(&(ip,0)) {
+                sender.observe(&message.payload)?;
+            }
+            return Ok(());
+        }
+        if message.port!=1 { return Ok(()); }
+        let replies={
+            let receiver=self.broadcast_rx.entry((ip,1)).or_default();
+            receiver.feed(&message.payload)?
+        };
+        // A host without a valid snapshot must not acknowledge the joiner's transfer:
+        // the retail joiner retries until the host can answer with its own snapshot.
+        if self.host_snapshot.is_some() {
+            for reply in replies {
+                self.send_message(socket,ip,0x84,1,station_constant,0x09,&reply).await?;
+            }
+        }
+        let complete=self.broadcast_rx.get(&(ip,1)).is_some_and(|receiver|receiver.complete());
+        if complete && !self.peer_snapshots.contains_key(&ip) {
+            let snapshot=self.broadcast_rx.get(&(ip,1)).and_then(|receiver|receiver.payload());
+            if let Some(snapshot)=snapshot {
+                tracing::info!(%ip,length=snapshot.len(),"received Sword peer snapshot");
+                self.peer_snapshots.insert(ip,snapshot);
+                if let Some(host_snapshot)=self.host_snapshot.as_deref() {
+                    let (sender,_initial_control)=crate::pia4_broadcast::Sender::new(
+                        host_snapshot,crate::pia4_broadcast::DEFAULT_CHUNK_SIZE,
+                    )?;
+                    self.broadcast_tx.insert((ip,0),sender);
+                    self.broadcast_last.insert((ip,0),Instant::now()-Duration::from_millis(100));
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn handle_mesh_reliable(&mut self,socket:&UdpSocket,ip:Ipv4Addr,
