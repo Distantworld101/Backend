@@ -1236,11 +1236,9 @@ dependencies = [
  "argon2",
  "axum",
  "base64",
- "crc32fast",
- "flate2",
+ "futures-core",
  "md-5 0.10.6",
  "rand_core 0.6.4",
- "ring",
  "rustendo-acnh",
  "rustendo-common",
  "rustendo-nex",
@@ -1248,12 +1246,14 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sha2 0.10.9",
  "tokio",
  "tokio-rustls",
  "tower",
  "tracing",
  "tracing-subscriber",
+ "x509-cert",
 ]
 
 [[package]]
