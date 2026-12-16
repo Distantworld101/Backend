@@ -3,9 +3,6 @@
 //! The LDN control plane is independent of NEX. TCP associations remain open for the lifetime
 //! of a seat. Pia packets are authenticated and decoded after association; game RPCs are opaque.
 use anyhow::{bail, Context};
-use aes::cipher::{BlockEncrypt, KeyInit as BlockKeyInit};
-use aes::Aes128;
-use aes_gcm::{aead::{AeadInPlace, KeyInit}, Aes128Gcm, Nonce, Tag};
 use std::{collections::BTreeMap, net::{Ipv4Addr, SocketAddr}, sync::Arc, time::Duration};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream, UdpSocket}, sync::{mpsc, Mutex}};
 use crate::pokemon_sword;
@@ -77,7 +74,7 @@ fn decompress_zeros(data: &[u8], expected: usize) -> anyhow::Result<Vec<u8>> {
 
 fn frame(kind: u8, payload: &[u8]) -> anyhow::Result<Vec<u8>> {
     let compressed = compress_zeros(payload);
-    let (body, flag) = if !payload.is_empty() && compressed.len() < payload.len() { (compressed, 1u8) } else { (payload.to_vec(), 0u8) };
+    let (body, flag) = if !payload.is_empty() { (compressed, 1u8) } else { (payload.to_vec(), 0u8) };
     if body.len() > u16::MAX as usize || payload.len() > u16::MAX as usize { bail!("LDN frame too large"); }
     let mut out = Vec::with_capacity(HEADER + body.len());
     out.extend_from_slice(&MAGIC.to_le_bytes());
@@ -112,7 +109,8 @@ fn node_mac(ip: Ipv4Addr) -> [u8; 6] {
 
 fn node_info(ip: Ipv4Addr, mac: [u8;6], index: usize, name: &[u8], version: u16) -> [u8; NODE_INFO_SIZE] {
     let mut n = [0u8; NODE_INFO_SIZE];
-    n[..4].copy_from_slice(&ip.octets().map(|b| b).into_iter().rev().collect::<Vec<_>>());
+    let octets = ip.octets();
+    n[..4].copy_from_slice(&[octets[3], octets[2], octets[1], octets[0]]);
     n[4..10].copy_from_slice(&mac);
     n[0x0a] = index as u8; n[0x0b] = 1;
     let len = name.len().min(0x20); n[0x0c..0x0c+len].copy_from_slice(&name[..len]);
@@ -124,10 +122,10 @@ fn build_sword_trade_advertisement() -> Vec<u8> {
     // Sword/Shield Link Trade's 0x180-byte application data (scene 60001, app version 7).
     // The profile/player block is deliberately blank; the retail UI normally supplies it.
     let mut a = vec![0u8; 0x180];
-    let network_id = rand::random::<u32>();
+    let network_id = crate::util::random_u64() as u32;
     a[0..4].copy_from_slice(&network_id.to_le_bytes());
     a[8] = 5; a[9] = 0x18;
-    a[12..16].copy_from_slice(&rand::random::<u32>().to_le_bytes());
+    a[12..16].copy_from_slice(&(crate::util::random_u64() as u32).to_le_bytes());
     a[0x1a..0x1c].copy_from_slice(&0x0d70u16.to_le_bytes());
     a[0x1d] = 0; a[0x1e] = 1;
     let crc = crc16_arc(&a[0x1a..]);
@@ -142,86 +140,6 @@ fn crc16_arc(data: &[u8]) -> u16 {
         for _ in 0..8 { crc = if crc & 1 != 0 { (crc >> 1) ^ 0xa001 } else { crc >> 1 }; }
     }
     crc
-}
-
-fn sead_bytes(seed: u32) -> [u8; 16] {
-    let mut s = [0u32; 4];
-    let mut t = seed;
-    for i in 1..=4 {
-        t ^= t >> 30;
-        t = t.wrapping_mul(0x6c07_8965).wrapping_add(i);
-        s[i-1] = t;
-    }
-    let mut out = [0u8; 16];
-    for i in 0..4 {
-        let s0 = s[0]; let s3 = s[3];
-        let mut x = s0 ^ s0.wrapping_shl(11);
-        x ^= x >> 8; x ^= s3; x ^= s3 >> 19;
-        s = [s[1], s[2], s3, x];
-        out[i*4..i*4+4].copy_from_slice(&x.to_le_bytes());
-    }
-    out
-}
-
-fn pia_session_key(seed: u32) -> [u8;16] {
-    let cipher = Aes128::new_from_slice(pokemon_sword::PIA_GAME_KEY.as_bytes()).expect("16-byte key");
-    let mut block = aes::cipher::generic_array::GenericArray::clone_from_slice(&sead_bytes(seed));
-    cipher.encrypt_block(&mut block);
-    block.into()
-}
-
-fn pia_iv(network_id: u32, source_mac: [u8;6], nonce: [u8;8]) -> [u8;12] {
-    let mut input = Vec::with_capacity(10);
-    input.extend_from_slice(&network_id.to_le_bytes());
-    input.extend_from_slice(&source_mac);
-    let crc = crc32fast::hash(&input).to_be_bytes();
-    let mut iv = [0u8;12];
-    iv[..3].copy_from_slice(&crc[..3]);
-    iv[3] = 0; // Sword retail source-id byte is zero.
-    iv[4..].copy_from_slice(&nonce);
-    iv
-}
-
-#[derive(Debug, Clone)]
-struct PiaMessage { flags: u8, protocol: u8, port: u32, destination: u64, source: u64, payload: Vec<u8> }
-
-fn decrypt_pia4(data: &[u8], key: &[u8;16], network_id: u32, source_mac: [u8;6]) -> anyhow::Result<Vec<u8>> {
-    if data.len() < 0x20 || data[..4] != [0x32,0xab,0x98,0x64] || data[4] & 0x7f != 4 { bail!("not a Pia v4 datagram"); }
-    if data[4] & 0x80 == 0 { return Ok(data[0x20..].to_vec()); }
-    let nonce: [u8;8] = data[8..16].try_into()?;
-    let iv = pia_iv(network_id, source_mac, nonce);
-    let cipher = Aes128Gcm::new_from_slice(key).map_err(|_| anyhow::anyhow!("invalid Pia key"))?;
-    let mut body = data[0x20..].to_vec();
-    let tag = Tag::from_slice(&data[16..32]);
-    cipher.decrypt_in_place_detached(Nonce::from_slice(&iv), b"", &mut body, tag)
-        .map_err(|_| anyhow::anyhow!("Pia v4 AES-GCM authentication failed"))?;
-    Ok(body)
-}
-
-fn parse_pia_messages(plain: &[u8]) -> anyhow::Result<Vec<PiaMessage>> {
-    let mut out = Vec::new(); let mut off = 0usize;
-    let mut fields = [0u64;5]; // flags,size,proto+port,destination,source
-    while off < plain.len() {
-        let present = plain[off]; if present == 0xff { break; }
-        if present == 0 && out.is_empty() { bail!("Pia inherited header has no predecessor"); }
-        off += 1;
-        let specs = [(1u8,1usize,0usize),(2,2,1),(4,4,2),(8,8,3),(16,8,4)];
-        for (bit,width,index) in specs {
-            if present & bit != 0 {
-                if off + width > plain.len() { bail!("truncated Pia v4 message header"); }
-                let mut v = 0u64; for b in &plain[off..off+width] { v = (v<<8) | *b as u64; }
-                fields[index] = v; off += width;
-            } else if out.is_empty() { fields[index] = 0; }
-        }
-        let size = fields[1] as usize;
-        if size > plain.len().saturating_sub(off) { bail!("Pia message payload exceeds datagram"); }
-        let pp = fields[2] as u32;
-        out.push(PiaMessage { flags: fields[0] as u8, protocol: (pp >> 24) as u8, port: pp & 0x00ff_ffff,
-            destination: fields[3], source: fields[4], payload: plain[off..off+size].to_vec() });
-        off += size;
-        off = (off + 3) & !3;
-    }
-    Ok(out)
 }
 
 fn build_network_info(host_ip: Ipv4Addr, host_mac: [u8;6], session_id: [u8;16],
@@ -332,7 +250,7 @@ pub async fn run() -> anyhow::Result<()> {
     };
     let network_id = u32::from_le_bytes(advertise.get(0..4).context("Sword advertisement missing network id")?.try_into()?);
     let seed = u32::from_le_bytes(advertise.get(12..16).context("Sword advertisement missing session seed")?.try_into()?);
-    let key = pia_session_key(seed);
+    let key = crate::pia4::session_key(pokemon_sword::PIA_GAME_KEY.as_bytes().try_into().expect("16-byte game key"), seed);
     let info = build_network_info(host_ip, host_mac, session_id, &advertise, scene, app_version)?;
     let state = Arc::new(Mutex::new(State { info, seats: BTreeMap::new(), next_id: 0, session_key: key, network_id }));
     let bind = std::env::var("LDN_BIND").unwrap_or_else(|_| "0.0.0.0".into());
@@ -364,8 +282,8 @@ pub async fn run() -> anyhow::Result<()> {
         let (n, peer) = pia.recv_from(&mut packet).await?;
         let peer_ip = match peer.ip() { std::net::IpAddr::V4(v) => v, _ => continue };
         let (key, network_id) = { let s=state.lock().await; (s.session_key,s.network_id) };
-        match decrypt_pia4(&packet[..n], &key, network_id, node_mac(peer_ip)) {
-            Ok(plain) => match parse_pia_messages(&plain) {
+        match crate::pia4::decrypt(&packet[..n], &key, network_id, node_mac(peer_ip)) {
+            Ok(plain) => match crate::pia4::parse_messages(&plain) {
                 Ok(messages) => for m in messages {
                     tracing::debug!(%peer, protocol=m.protocol, port=m.port, destination=m.destination, source=m.source, flags=m.flags, bytes=m.payload.len(), "Pia v4 message decoded");
                 },
