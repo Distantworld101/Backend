@@ -225,7 +225,7 @@ async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<Stat
             Ok(0) => break,
             Ok(_) => { /* the TCP association is held open; no further control messages are defined here */ }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => break,
+            Err(_) => break,
         }
     }
     {
@@ -328,7 +328,6 @@ pub async fn run() -> anyhow::Result<()> {
         tokio::select! {
             got = pia.recv_from(&mut packet) => {
                 let (n, peer)=got?;
-                let peer_ip=match peer.ip() { std::net::IpAddr::V4(v)=>v, _=>continue };
                 if let Err(e)=pia_host.lock().await.on_datagram(&pia,&packet[..n],peer).await {
                     tracing::debug!(%peer,error=%e,"Pia v4 station handler rejected message");
                 }
