@@ -358,7 +358,7 @@ impl Pia4Host {
         if empty { self.reliable_pending.remove(&key); }
     }
 
-    async fn handle_mesh_reliable(&mut self,socket:&UdpSocket,ip:Ipv4Addr,station_index:u8,
+    async fn handle_mesh_reliable(&mut self,socket:&UdpSocket,ip:Ipv4Addr,
                                   station_constant:u64,message:&crate::pia4::Message)->anyhow::Result<()> {
         let frame=match crate::pia4_reliable::ReliableFrame::parse(&message.payload) {
             Ok(frame)=>frame,
@@ -458,7 +458,7 @@ impl Pia4Host {
                     self.relay_message(socket,src_ip,&m).await?;
                 }
                 MESH_PROTOCOL if m.port==1 => {
-                    self.handle_mesh_reliable(socket,src_ip,index,constant,&m).await?;
+                    self.handle_mesh_reliable(socket,src_ip,constant,&m).await?;
                     self.relay_message(socket,src_ip,&m).await?;
                 },
                 RTT_PROTOCOL if m.payload.len()>=16 => {
