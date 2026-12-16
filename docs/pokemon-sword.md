@@ -14,7 +14,7 @@ The host binds UDP and TCP port 11452 for the `ldn_mitm` control protocol and UD
 
 - `LDN_BIND`: bind interface/address (default `0.0.0.0`).
 - `LDN_SCENE_ID`: local scene (default 60001, Link Trade).
-- `LDN_APP_VERSION`: advertisement app version (default 7).
+- `LDN_APP_VERSION`: advertisement app version (default 7).\n- `LDN_MAX_PARTICIPANTS`: maximum LDN nodes including the host (default 2; range 2–8).
 - `LDN_APP_DATA_HEX`: override the generated 0x180-byte Sword application advertisement.
 
 The default advertisement is a minimal Link Trade-shaped advertisement with a random network id and session seed. It does not include a real player profile or link-code state. Use an exact advertisement captured from a compatible client/host for retail validation. Max Raid and Dynamax Adventure require their own scene-specific advertisement payloads and are not configured by the default.
