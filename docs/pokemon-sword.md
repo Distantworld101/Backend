@@ -1,64 +1,42 @@
-# Pokémon Sword (version 1.3.2): LDN/Pia local wireless
+# Pokémon Sword 1.3.2: LDN/Pia implementation
 
-## Correct transport
+Sword uses local wireless through `ldn_mitm` and Pia v4 for this integration. This is not NEX and does not provide Nintendo Switch Online connectivity.
 
-This integration targets **local-wireless multiplayer through `ldn_mitm`**, not Nintendo's
-NEX internet service. Sword does not need a NEX access key for this path. Do not configure
-Sword to use Rustendo's `nex-auth` or `nex-secure` services, and do not attempt NEX ticket
-granting or a NEX PRUDP Lite handshake as part of this local-wireless integration.
+## Host command
 
-The layers are distinct:
+Build and run:
 
-1. `ldn_mitm` provides local-network discovery and station association.
-2. The host handles the LDN-over-IP transport: UDP discovery (`Scan` / `ScanResp`) and
-   TCP station association (`Connect` / `SyncNetwork`), conventionally on port 11452.
-3. Once associated, Sword's game-level Pia v4 protocol carries trade, raid, and adventure
-   traffic between peers. LDN association is not itself a Pia session handshake.
+```sh
+LDN_HOST_IP=192.168.1.20 cargo run -p rustendo -- ldn-mitm
+```
 
-The documented IP-host flow uses a 10-byte LAN packet header, a 0x480-byte
-`NetworkInfo` discovery response, and a 0x40-byte `NodeInfo` connect payload. The TCP
-connection remains open after `SyncNetwork`; forwarding UDP discovery alone is insufficient
-to join a room. The host must advertise a reachable node-0 address, and the network/session
-identifiers and Pia key derivation must agree or peers may associate but silently drop Pia
-traffic.
+The host binds UDP and TCP port 11452 for the `ldn_mitm` control protocol and UDP 12345 for Pia. Set `LDN_HOST_IP` to the LAN IPv4 address reachable by all clients. Optional settings:
 
-## Sword profile
+- `LDN_BIND`: bind interface/address (default `0.0.0.0`).
+- `LDN_SCENE_ID`: local scene (default 60001, Link Trade).
+- `LDN_APP_VERSION`: advertisement app version (default 7).
+- `LDN_APP_DATA_HEX`: override the generated 0x180-byte Sword application advertisement.
 
-- Application title ID: `0100ABF008968000`.
-- Target update: `1.3.2`.
-- Pia protocol version: `4`.
-- Pia game key: `p1frXqxmeCZWFv0X`.
-- LDN passphrase:
-  `W3GoSMEn7RIIUQ89rzqBHGhGferRNb7k18ZBq2aNuj8Us9RO9Q9JYyGOZlLy8MYL`.
+The default advertisement is a minimal Link Trade-shaped advertisement with a random network id and session seed. It does not include a real player profile or link-code state. Use an exact advertisement captured from a compatible client/host for retail validation. Max Raid and Dynamax Adventure require their own scene-specific advertisement payloads and are not configured by the default.
 
-The Pia game key and LDN passphrase serve different protocol layers. Neither is a NEX
-access key. These public game constants are kept in `pokemon_sword.rs`; no NEX credential
-is required or stored for the Sword LDN profile.
+## Implemented
 
-## Game modes and current implementation status
+- UDP `Scan` / `ScanResp` framing, including ldn_mitm zero-run compression.
+- TCP `Connect` / `SyncNetwork` framing with a persistent association socket.
+- 0x480-byte `NetworkInfo`, eight 0x40-byte node slots, host node identity and join/leave updates.
+- Sword Pia v4 packet header validation, SEAD/AES-128-ECB LDN session-key derivation, AES-128-GCM authentication/decryption, source-MAC-derived IV, and v4 message framing parser.
+- Pia messages are decoded and logged with protocol, port, source, destination and payload length.
 
-The lobby-policy module currently models roster and lifecycle rules for Link Battles,
-Max Raid Battles, and Dynamax Adventures. It is **not** a working LDN/Pia server and does
-not establish retail-client connectivity.
+## Not yet complete / important limits
 
-Not yet implemented or validated in this repository:
+This is an initial server transport implementation, not end-to-end Sword multiplayer. In particular:
 
-- LDN LAN packet codec and UDP discovery responder.
-- TCP `Connect` / `SyncNetwork` association server and live station table.
-- Correct `NetworkInfo`, `NodeInfo`, session ID, SSID, and Pia session-key derivation.
-- Sword Pia v4 framing, encryption, reliability, fragmentation, and peer routing.
-- Link Trade, Max Raid, and Dynamax Adventure game-message handlers and retail-client tests.
-- Link Battle protocol support; public reverse-engineering references do not document a
-  working Sword/Shield Link Battle implementation.
+- Pia v4 currently authenticates and parses incoming messages but does not yet implement the Pia mesh station protocol (0x14), local protocol (0x24), acknowledgements, reliable delivery, fragmentation, keep-alives, or host migration.
+- The host does not yet relay client datagrams at layer 2. A normal UDP proxy changes the source address used in Pia's AES-GCM IV; transparent peer forwarding needs a correct LDN virtual network/raw packet path, not naive UDP forwarding.
+- No Link Trade RPC/protobuf handlers, Max Raid, Dynamax Adventure, or Link Battle application handlers are implemented here.
+- The generated blank advertisement is not a substitute for a retail Sword capture. The game expects valid player profile data and scene-specific state.
+- A successful codec/unit test does not prove two retail clients can join or play.
 
-Do not treat the existing lobby state-machine unit tests as protocol or retail compatibility
-tests. End-to-end validation requires at least two Sword 1.3.2 clients using local wireless
-with `ldn_mitm`, with packet captures confirming discovery, TCP association, Pia session
-establishment, and each supported mode.
+Do not advertise this as complete or retail-verified until two Sword 1.3.2 clients complete discovery, TCP association, Pia 0x14/0x24 station establishment, reliable message exchange and the selected game mode.
 
-## Running alongside Rustendo
-
-The existing `nex-auth` and `nex-secure` subcommands remain available for other titles,
-including the existing ACNH profile. They are not part of Sword local wireless. The current
-repository does not yet expose a production-ready Sword LDN host command; use a compatible
-`ldn_mitm` host/relay implementation until the LDN/Pia server is implemented here.
+The shared NEX services remain separate and unchanged for other games.
