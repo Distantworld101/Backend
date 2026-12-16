@@ -16,6 +16,7 @@ mod pokemon_sword_modes;
 mod ldn_mitm;
 mod pia4;
 mod pia4_host;
+mod pia4_reliable;
 mod scsi;
 mod sni_router;
 
