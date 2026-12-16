@@ -563,7 +563,7 @@ mod tests {
 
     #[test]
     fn local_update_and_two_station_mesh_response_have_expected_sizes() {
-        let host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),[2,0,192,168,1,10],false);
+        let host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),[2,0,192,168,1,10],crate::pokemon_sword_modes::GameMode::LinkTrade,false);
         let update=host.local_update();
         assert_eq!(update.len(),0x30+8*9+1);
         assert_eq!(&update[..4],&[1,0x11,73,0]);
