@@ -39,30 +39,24 @@ pub fn sync_handshake_responses(protocol:u8,port:u32,payload:&[u8])->Vec<(u8,u32
     let reply=b"\x12\x00";
     let synced=b"\x1a\x00";
     let mut out=Vec::new();
-    match (id,body) {
-        (97,b"\x0a\x00") => {
-            out.push((0x7c,0,make(97,reply)));
-            out.push((0x7c,0,make(97,ping)));
-        }
-        (97,b"\x1a\x00") => {
-            out.push((0x7c,0,make(97,synced)));
-            // BlockDataHolder result{} on 0x7C and imReady{isReady:true} on 0x80.
-            out.push((0x7c,0,make(60_000,ping)));
-            out.push((0x80,0,make(60_000,b"\x12\x02\x08\x01")));
-        }
-        (110,b"\x0a\x00") | (120,b"\x0a\x00") => {
-            out.push((0x7c,0,make(id,ping)));
-        }
-        (110,b"\x12\x00") | (120,b"\x12\x00") => {
-            out.push((0x7c,0,make(id,reply)));
-            out.push((0x7c,0,make(id,synced)));
-        }
-        (130,b"\x0a\x00") => {
-            out.push((0x7c,0,make(130,ping)));
-            out.push((0x7c,0,make(130,reply)));
-        }
-        (130,b"\x1a\x00") => out.push((0x7c,0,make(130,synced))),
-        _=>{}
+    if id==97 && body==ping {
+        out.push((0x7c,0,make(97,reply)));
+        out.push((0x7c,0,make(97,ping)));
+    } else if id==97 && body==synced {
+        out.push((0x7c,0,make(97,synced)));
+        // BlockDataHolder result{} on 0x7C and imReady{isReady:true} on 0x80.
+        out.push((0x7c,0,make(60_000,ping)));
+        out.push((0x80,0,make(60_000,b"\x12\x02\x08\x01")));
+    } else if (id==110 || id==120) && body==ping {
+        out.push((0x7c,0,make(id,ping)));
+    } else if (id==110 || id==120) && body==reply {
+        out.push((0x7c,0,make(id,reply)));
+        out.push((0x7c,0,make(id,synced)));
+    } else if id==130 && body==ping {
+        out.push((0x7c,0,make(130,ping)));
+        out.push((0x7c,0,make(130,reply)));
+    } else if id==130 && body==synced {
+        out.push((0x7c,0,make(130,synced)));
     }
     out
 }
