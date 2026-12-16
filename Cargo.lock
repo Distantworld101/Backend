@@ -1233,6 +1233,8 @@ name = "rustendo"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "crc32fast",
+ "flate2",
  "argon2",
  "axum",
  "base64",
@@ -1243,6 +1245,7 @@ dependencies = [
  "rustendo-common",
  "rustendo-nex",
  "rustendo-npln",
+ "ring",
  "rustls",
  "serde",
  "serde_json",
