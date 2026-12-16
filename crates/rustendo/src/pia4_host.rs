@@ -545,7 +545,7 @@ mod tests {
         assert_eq!(relay_targets(&host.stations,b,a_id,0x7c,0),vec![a]);
         assert_eq!(relay_targets(&host.stations,a,0,0x7c,0),vec![b]);
         assert!(relay_targets(&host.stations,a,0xdeadbeef,0x7c,0).is_empty());
-        assert_eq!(relay_targets(&host.stations,a,1, MESH_PROTOCOL,1),vec![b]);
+        assert_eq!(relay_targets(&host.stations,a,1u64<<2, MESH_PROTOCOL,1),vec![b]);
     }
 
     #[test]
