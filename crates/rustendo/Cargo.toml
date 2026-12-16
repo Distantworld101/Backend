@@ -9,6 +9,7 @@ license.workspace = true
 anyhow = "1"
 argon2 = "0.5"
 crc32fast = "1.5"
+flate2 = "1"
 ring = "0.17"
 axum = { version = "0.8", features = ["http2"] }
 base64 = "0.22"
