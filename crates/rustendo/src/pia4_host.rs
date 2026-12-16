@@ -64,6 +64,14 @@ fn parse_station_location(data:&[u8])->anyhow::Result<(usize,u64,u32)> {
 }
 
 fn ack(ack_id:u32)->Vec<u8> { let mut v=vec![5,0,0,0]; v.extend_from_slice(&ack_id.to_be_bytes()); v }
+fn relay_targets(stations:&BTreeMap<Ipv4Addr,Station>,sender:Ipv4Addr,destination:u64)->Vec<Ipv4Addr> {
+    if destination==0 {
+        stations.keys().copied().filter(|ip|*ip!=sender).collect()
+    } else {
+        stations.values().filter(|s|s.ip!=sender && s.constant==destination)
+            .map(|s|s.ip).collect()
+    }
+}
 fn last_ack_id(data:&[u8])->u32 { if data.len()<4 {0} else {u32::from_be_bytes(data[data.len()-4..].try_into().unwrap())} }
 
 fn connection_request(target_constant:u64,target_variable:u32,location:&[u8],nat_location:u8,ack_id:u32)->Vec<u8> {
@@ -213,13 +221,7 @@ impl Pia4Host {
         if matches!(message.protocol, STATION_PROTOCOL | LOCAL_PROTOCOL | MESH_PROTOCOL) {
             return Ok(());
         }
-        let targets:Vec<Ipv4Addr> = if message.destination == 0 {
-            self.stations.keys().copied().filter(|ip|*ip!=sender_ip).collect()
-        } else {
-            self.stations.values()
-                .filter(|station|station.ip!=sender_ip && station.constant==message.destination)
-                .map(|station|station.ip).collect()
-        };
+        let targets=relay_targets(&self.stations,sender_ip,message.destination);
         if targets.is_empty() {
             tracing::trace!(%sender_ip, destination=message.destination, protocol=message.protocol,
                 "Pia relay has no matching peer");
@@ -322,19 +324,16 @@ mod tests {
         assert_eq!(variable,0xaabbccdd);
     }
     #[test]
-    fn pia_relay_target_selection_uses_station_identity_and_broadcast() {
+    fn pia_relay_routes_unicast_by_station_id_and_broadcast_to_other_peers() {
         let mut host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),[2,0,192,168,1,10]);
         let a=Ipv4Addr::new(192,168,1,11);
         let b=Ipv4Addr::new(192,168,1,12);
         host.seat(a,[2,0,192,168,1,11],1);
         host.seat(b,[2,0,192,168,1,12],2);
         let a_id=host.stations[&a].constant;
-        let unicast=crate::pia4::Message{flags:1,protocol:0x7c,port:0,destination:a_id,source:99,payload:vec![1]};
-        assert!(host.stations.values().filter(|s|s.constant==unicast.destination).count()==1);
-        let broadcast=crate::pia4::Message{destination:0,..unicast};
-        assert_eq!(host.stations.keys().filter(|ip|**ip!=a).count(),1);
-        assert_eq!(host.stations.keys().filter(|ip|**ip!=b).count(),1);
-        assert_eq!(broadcast.destination,0);
+        assert_eq!(relay_targets(&host.stations,b,a_id),vec![a]);
+        assert_eq!(relay_targets(&host.stations,a,0),vec![b]);
+        assert!(relay_targets(&host.stations,a,0xdeadbeef).is_empty());
     }
 
     #[test]
