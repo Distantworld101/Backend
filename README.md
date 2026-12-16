@@ -123,10 +123,10 @@ before this change stay under MIT OR Apache-2.0.
 
 The Sword profile targets **local wireless via `ldn_mitm` and Pia v4**, not NEX. No
 `NEX_ACCESS_KEY`, NEX ticket-granting, or NEX PRUDP Lite handshake is required for this
-path. The existing NEX services remain available for other supported titles. Rustendo's
-Sword lobby policy is currently scaffolding only; an LDN discovery/association host and
-Sword Pia v4 message transport still need implementation and retail-client validation.
-See [docs/pokemon-sword.md](docs/pokemon-sword.md).
+path. The initial IP host implements LDN discovery/association and Pia v4 packet
+authentication, encryption, and message framing. Pia mesh/reliability and game-mode handlers
+remain incomplete and retail compatibility is not yet validated. See
+[docs/pokemon-sword.md](docs/pokemon-sword.md).
 
 ### Sword LDN host
 
