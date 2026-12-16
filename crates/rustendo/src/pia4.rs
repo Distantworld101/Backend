@@ -121,13 +121,24 @@ pub fn parse_messages(plain: &[u8]) -> anyhow::Result<Vec<Message>> {
         let size=fields[1] as usize;
         if size>plain.len().saturating_sub(offset) { bail!("Pia message exceeds payload"); }
         let proto_port=fields[2] as u32;
+        let protocol=(proto_port>>24) as u8;
         let mut payload=plain[offset..offset+size].to_vec();
         if fields[0] as u8 & 0x10 != 0 && !payload.is_empty() {
+            // ReliableBroadcastProtocol (0x84) leaves its 12-byte transfer prefix clear and
+            // deflates only the fragment body. Other v4 protocols deflate the whole payload.
+            let prefix=if protocol==0x84 {
+                if payload.len()<12 { bail!("short Pia 0x84 fragment prefix"); }
+                payload[..12].to_vec()
+            } else { Vec::new() };
+            let compressed=if protocol==0x84 { &payload[12..] } else { payload.as_slice() };
             let mut decoded=Vec::new();
-            flate2::read::ZlibDecoder::new(payload.as_slice()).take(4*1024*1024).read_to_end(&mut decoded)?;
-            payload=decoded;
+            flate2::read::ZlibDecoder::new(compressed).take(4*1024*1024).read_to_end(&mut decoded)?;
+            if protocol==0x84 {
+                payload=prefix;
+                payload.extend_from_slice(&decoded);
+            } else { payload=decoded; }
         }
-        messages.push(Message { flags:fields[0] as u8, protocol:(proto_port>>24) as u8,
+        messages.push(Message { flags:fields[0] as u8, protocol,
             port:proto_port&0x00ff_ffff, destination:fields[3], source:fields[4], payload });
         offset=(offset+size+3)&!3;
     }
@@ -181,6 +192,21 @@ mod tests {
         let mut bad=packet; bad[16]^=1;
         assert!(decrypt(&bad,&key,0x12345678,mac).is_err());
     }
+    #[test]
+    fn pia_84_inflates_only_the_fragment_body() {
+        use std::io::Write;
+        let prefix=[0x12,0,0,0,0,1,0xff,0xff,0,0,0,4];
+        let body=b"snapshot fragment";
+        let mut encoder=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());
+        encoder.write_all(body).unwrap();
+        let mut payload=prefix.to_vec();
+        payload.extend_from_slice(&encoder.finish().unwrap());
+        let packet=build_message(&payload,0x84,0,0,0,0x19).unwrap();
+        let parsed=parse_messages(&packet).unwrap();
+        assert_eq!(&parsed[0].payload[..12],&prefix);
+        assert_eq!(&parsed[0].payload[12..],body);
+    }
+
     #[test]
     fn pia4_message_header_decodes_protocol_and_station_ids() {
         let p=build_message(&[1,2,3],0x24,0,0,0,0x09).unwrap();
