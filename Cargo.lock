@@ -1233,11 +1233,11 @@ name = "rustendo"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "crc32fast",
- "flate2",
  "argon2",
  "axum",
  "base64",
+ "crc32fast",
+ "flate2",
  "futures-core",
  "md-5 0.10.6",
  "rand_core 0.6.4",
