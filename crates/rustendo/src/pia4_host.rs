@@ -23,6 +23,7 @@ struct Station {
 struct PendingReliable {
     payload:Vec<u8>,
     outer_flags:u8,
+    outer_destination:u64,
     last_sent:Instant,
     retries:u8,
 }
@@ -235,7 +236,7 @@ impl Pia4Host {
                     else {
                         item.last_sent=now;
                         item.retries+=1;
-                        retransmit.push((*key,item.payload.clone(),item.outer_flags));
+                        retransmit.push((*key,item.payload.clone(),item.outer_flags,item.outer_destination));
                     }
                 }
             }
@@ -246,8 +247,8 @@ impl Pia4Host {
                 "Sword reliable message exhausted retransmissions");
         }
         self.reliable_pending.retain(|_,p|!p.is_empty());
-        for ((ip,protocol,port,_stream),payload,flags) in retransmit {
-            self.send_message(socket,ip,protocol,port,self.stations.get(&ip).map(|s|s.constant).unwrap_or(0),flags,&payload).await?;
+        for ((ip,protocol,port,_stream),payload,flags,destination) in retransmit {
+            self.send_message(socket,ip,protocol,port,destination,flags,&payload).await?;
         }
         if !self.stations.is_empty() && now.duration_since(self.last_update)>=Duration::from_millis(100)
             && self.stations.values().any(|s|s.update_acked<self.sequence) {
@@ -330,7 +331,7 @@ impl Pia4Host {
             else if protocol==0x80 {0} else {station_constant};
         self.send_message(socket,ip,protocol,port,outer_destination,outer_flags,&frame).await?;
         self.reliable_pending.entry(key).or_default().insert(sequence,PendingReliable {
-            payload:frame,outer_flags,last_sent:Instant::now(),retries:0,
+            payload:frame,outer_flags,outer_destination,last_sent:Instant::now(),retries:0,
         });
         Ok(())
     }
@@ -343,13 +344,14 @@ impl Pia4Host {
         let stream=frame.payload[start];
         if stream!=frame.stream_id { return; }
         let ack_id=u16::from_be_bytes([frame.payload[start+1],frame.payload[start+2]]);
-        if let Some(pending)=self.reliable_pending.get_mut(&key) {
+        let empty=if let Some(pending)=self.reliable_pending.get_mut(&key) {
             pending.retain(|seq,_| {
                 let distance=ack_id.wrapping_sub(*seq);
                 distance==0 || distance>=0x8000
             });
-            if pending.is_empty() { self.reliable_pending.remove(&key); }
-        }
+            pending.is_empty()
+        } else { false };
+        if empty { self.reliable_pending.remove(&key); }
     }
 
     async fn handle_reliable(&mut self,socket:&UdpSocket,ip:Ipv4Addr,station_index:u8,
