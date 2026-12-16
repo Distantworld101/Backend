@@ -289,6 +289,19 @@ impl Pia4Host {
         for ((ip,protocol,port,_stream),payload,flags,destination) in retransmit {
             self.send_message(socket,ip,protocol,port,destination,flags,&payload).await?;
         }
+        let broadcast_keys:Vec<(Ipv4Addr,u32)>=self.broadcast_tx.keys().copied().collect();
+        for key@(ip,port) in broadcast_keys {
+            let due=self.broadcast_last.get(&key).is_none_or(|last|
+                now.duration_since(*last)>=Duration::from_millis(100));
+            if !due { continue; }
+            let packet=self.broadcast_tx.get_mut(&key).unwrap().next_packet()?;
+            if let Some((payload,compressed))=packet {
+                let destination=self.stations.get(&ip).map(|station|station.constant).unwrap_or(0);
+                let flags=0x09 | if compressed {0x10}else{0};
+                self.send_message(socket,ip,0x84,port,destination,flags,&payload).await?;
+                self.broadcast_last.insert(key,now);
+            }
+        }
         if !self.stations.is_empty() && now.duration_since(self.last_update)>=Duration::from_millis(100)
             && self.stations.values().any(|s|s.update_acked<self.sequence) {
             let payload=self.local_update();
