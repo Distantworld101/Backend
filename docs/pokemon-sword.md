@@ -14,6 +14,8 @@ The host binds UDP and TCP port 11452 for the `ldn_mitm` control protocol and UD
 
 - `LDN_MODE`: `link-trade` (default), `max-raid`, or `dynamax-adventure`; selects the documented local scene unless `LDN_SCENE_ID` overrides it.
 - `LDN_HOST_NAME`: advertised host display name (default `Rustendo`).
+- `LDN_PIA_RELAY=1`: advertise each joined station at the host's `LDN_HOST_IP` and route its Pia traffic through the host UDP socket. This is for clients on distinct public source IPs; clients behind the same public IP should use direct LAN mode because the current station lookup keys relay peers by source IP.
+- `LDN_PIA_RETRY_MS`: retransmission interval for host-generated reliable responses (default 500 ms).
 - `LDN_HOST_PLAYER_ID`: optional Rustendo account PID for host-only presence reporting. Also set `RUSTENDO_INTERNAL_KEY`; presence uses the Sword title ID directly and does not change `NEX_TITLE_ID`.
 - `LDN_BIND`: bind interface/address (default `0.0.0.0`).
 - `LDN_SCENE_ID`: local scene (default 60001, Link Trade).
@@ -30,6 +32,9 @@ The default advertisement is a minimal Link Trade-shaped advertisement with a ra
 - 0x480-byte `NetworkInfo`, eight 0x40-byte node slots, host node identity and join/leave updates.
 - Sword Pia v4 packet authentication/decryption and encryption, SEAD/AES-128-ECB session-key derivation, source-MAC-derived IV, v4 message framing parser/encoder and zlib decoding.
 - Pia 0x14 station connection request/response, 0x24 local-session update/ack, and the initial 0x18 mesh join response/update bootstrap.
+- Pia v4 reliable frame parsing, cumulative acknowledgements for host-addressed 0x7C/0x80 and mesh-port-1 traffic, retransmission of host-generated reliable replies, and RTT request responses.
+- Optional UDP hub routing: when `LDN_PIA_RELAY=1`, station locations advertise the host endpoint and the host authenticates each incoming packet against the station MAC before forwarding it to the addressed peer. Relayed packets are re-encrypted under the host MAC while preserving their inner Pia source/destination IDs.
+- Byte-exact sync-framework ping/block readiness replies (message 97 and 60000) used during the Sword session handshake.
 - Binary registration, `ldn-mitm` command, direct codec dependencies, configurable LDN scene mode and advertised host node name.
 - Optional Sword-title host presence reporting using `LDN_HOST_PLAYER_ID` and `RUSTENDO_INTERNAL_KEY`; existing NEX presence startup remains title-configured as before.
 
@@ -37,9 +42,11 @@ The default advertisement is a minimal Link Trade-shaped advertisement with a ra
 
 This is an initial server transport implementation, not end-to-end Sword multiplayer. In particular:
 
-- Pia reliable windows (0x7C / 0x80), retransmission/ack sequencing, mesh leave/migration, RTT keep-alives, fragmentation, and peer-to-peer packet routing are not implemented.
-- The host does not yet provide a transparent layer-2 peer relay. Clients must be able to exchange their Pia UDP datagrams directly on the advertised LAN addresses; a normal UDP proxy changes the source address used in Pia's AES-GCM IV.
-- No Link Trade RPC/protobuf handlers, Max Raid, Dynamax Adventure, or Link Battle application handlers are implemented here.
+- The reliable receiver currently acknowledges contiguous sequences only; selective-ack masks, out-of-order buffering, fragmentation/reassembly, and RTT-adaptive retransmission are not implemented. Host-generated handshake replies use a fixed retry interval.
+- Mesh leave is answered, but host migration and complete mesh teardown are not implemented.
+- `LDN_PIA_RELAY=1` currently requires each relay client to have a distinct public source IP. Same-NAT clients should use direct LAN mode. The default mode continues to advertise each client's own address for direct local peer-to-peer traffic.
+- The relay is an authenticated Pia-aware UDP hub, not a layer-2 bridge. It preserves station identity by validating the sender's source-MAC-derived GCM IV and re-encrypting for the advertised host address.
+- The server handles the common sync ping/block handshake and relays game traffic, but does not emulate the full Link Trade RPC state machine, 0x84 party snapshot transfer, PK8 offer/accept flow, confirmation ladder, Max Raid, Dynamax Adventure, or Link Battle application logic. Those modes rely on two real game clients exchanging their own application messages through direct or relayed Pia transport.
 - The generated blank advertisement is not a substitute for a retail Sword capture. The game expects valid player profile data and scene-specific state.
 - A successful codec/unit test does not prove two retail clients can join or play.
 
