@@ -34,21 +34,37 @@ pub fn sync_handshake_responses(protocol:u8,port:u32,payload:&[u8])->Vec<(u8,u32
         out.extend_from_slice(body);
         out
     };
-    if protocol==0x7c && port==0 && id==SYNC_PING_MESSAGE_ID {
-        if body==b"\x0a\x00" {
-            return vec![(0x7c,0,make(SYNC_PING_MESSAGE_ID,b"\x12\x00"))];
+    if protocol!=0x7c || port!=0 { return Vec::new(); }
+    let ping=b"\x0a\x00";
+    let reply=b"\x12\x00";
+    let synced=b"\x1a\x00";
+    let mut out=Vec::new();
+    match (id,body) {
+        (97,b"\x0a\x00") => {
+            out.push((0x7c,0,make(97,reply)));
+            out.push((0x7c,0,make(97,ping)));
         }
-        if body==b"\x12\x00" {
-            return vec![(0x7c,0,make(SYNC_PING_MESSAGE_ID,b"\x1a\x00"))];
+        (97,b"\x1a\x00") => {
+            out.push((0x7c,0,make(97,synced)));
+            // BlockDataHolder result{} on 0x7C and imReady{isReady:true} on 0x80.
+            out.push((0x7c,0,make(60_000,ping)));
+            out.push((0x80,0,make(60_000,b"\x12\x02\x08\x01")));
         }
+        (110,b"\x0a\x00") | (120,b"\x0a\x00") => {
+            out.push((0x7c,0,make(id,ping)));
+        }
+        (110,b"\x12\x00") | (120,b"\x12\x00") => {
+            out.push((0x7c,0,make(id,reply)));
+            out.push((0x7c,0,make(id,synced)));
+        }
+        (130,b"\x0a\x00") => {
+            out.push((0x7c,0,make(130,ping)));
+            out.push((0x7c,0,make(130,reply)));
+        }
+        (130,b"\x1a\x00") => out.push((0x7c,0,make(130,synced))),
+        _=>{}
     }
-    if protocol==0x7c && port==0 && id==BLOCK_MESSAGE_ID && body==b"\x0a\x00" {
-        return vec![
-            (0x7c,0,make(BLOCK_MESSAGE_ID,b"\x12\x00")),
-            (0x80,0,make(BLOCK_MESSAGE_ID,b"\x12\x02\x08\x01")),
-        ];
-    }
-    Vec::new()
+    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,16 +316,20 @@ mod tests {
     }
 
     #[test]
-    fn sync_ping_handshake_uses_documented_wire_answers() {
-        let ping=[97u32.to_le_bytes().as_slice(), &[0x0a,0x00]].concat();
+    fn sync_framework_answers_match_observed_swsh_sequences() {
+        let ping=[97u32.to_le_bytes().as_slice(), b"\x0a\x00"].concat();
         let answer=sync_handshake_responses(0x7c,0,&ping);
-        assert_eq!(answer.len(),1);
-        assert_eq!(answer[0],(0x7c,0,[97u32.to_le_bytes().as_slice(), &[0x12,0x00]].concat()));
-        let block=[60_000u32.to_le_bytes().as_slice(), &[0x0a,0x00]].concat();
-        let answers=sync_handshake_responses(0x7c,0,&block);
-        assert_eq!(answers.len(),2);
-        assert_eq!(answers[1].0,0x80);
+        assert_eq!(answer.len(),2);
+        assert_eq!(answer[0].2,[97u32.to_le_bytes().as_slice(),b"\x12\x00"].concat());
+        let synced=[97u32.to_le_bytes().as_slice(),b"\x1a\x00"].concat();
+        let answer=sync_handshake_responses(0x7c,0,&synced);
+        assert_eq!(answer.len(),3);
+        assert_eq!(answer[1].2,[60_000u32.to_le_bytes().as_slice(),b"\x0a\x00"].concat());
+        assert_eq!(answer[2].0,0x80);
+        let ping110=[110u32.to_le_bytes().as_slice(),b"\x0a\x00"].concat();
+        assert_eq!(sync_handshake_responses(0x7c,0,&ping110)[0].2,ping110);
     }
+
 
     #[test]
     fn link_trade_requires_two_human_trainers() {
