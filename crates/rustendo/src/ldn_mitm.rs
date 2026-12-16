@@ -277,10 +277,11 @@ pub async fn run() -> anyhow::Result<()> {
         }
     });
     let s2 = state.clone();
+    let pia_host_accept = pia_host.clone();
     tokio::spawn(async move {
         loop {
             match tcp.accept().await {
-                Ok((stream, peer)) => { let s=s2.clone(); let p=pia_host.clone(); tokio::spawn(async move { if let Err(e)=tcp_peer(stream,peer,s,p).await { tracing::debug!(%peer,error=%e,"LDN TCP association ended"); } }); }
+                Ok((stream, peer)) => { let s=s2.clone(); let p=pia_host_accept.clone(); tokio::spawn(async move { if let Err(e)=tcp_peer(stream,peer,s,p).await { tracing::debug!(%peer,error=%e,"LDN TCP association ended"); } }); }
                 Err(e) => tracing::warn!(error=%e,"LDN TCP accept failed"),
             }
         }
