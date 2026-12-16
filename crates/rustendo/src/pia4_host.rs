@@ -79,7 +79,11 @@ fn parse_station_location(data:&[u8])->anyhow::Result<(usize,u64,u32)> {
 
 fn ack(ack_id:u32)->Vec<u8> { let mut v=vec![5,0,0,0]; v.extend_from_slice(&ack_id.to_be_bytes()); v }
 fn relay_targets(stations:&BTreeMap<Ipv4Addr,Station>,sender:Ipv4Addr,destination:u64,
-                   protocol:u8,port:u32)->Vec<Ipv4Addr> {
+                   protocol:u8,port:u32,reliable_destinations:&[u64])->Vec<Ipv4Addr> {
+    if protocol==0x80 && !reliable_destinations.is_empty() {
+        return stations.values().filter(|s|s.ip!=sender && reliable_destinations.contains(&s.constant))
+            .map(|s|s.ip).collect();
+    }
     if protocol==MESH_PROTOCOL && port==1 {
         if destination==0 { return stations.keys().copied().filter(|ip|*ip!=sender).collect(); }
         return stations.values().filter(|s|s.ip!=sender && destination&(1u64<<s.index)!=0)
@@ -282,7 +286,12 @@ impl Pia4Host {
         if message.protocol==STATION_PROTOCOL || message.protocol==LOCAL_PROTOCOL || (message.protocol==MESH_PROTOCOL && message.port==0) {
             return Ok(());
         }
-        let targets=relay_targets(&self.stations,sender_ip,message.destination,message.protocol,message.port);
+        let reliable_destinations=if message.protocol==0x80 {
+            crate::pia4_reliable::ReliableFrame::parse(&message.payload)
+                .map(|frame|frame.destinations).unwrap_or_default()
+        } else { Vec::new() };
+        let targets=relay_targets(&self.stations,sender_ip,message.destination,
+            message.protocol,message.port,&reliable_destinations);
         if targets.is_empty() {
             tracing::trace!(%sender_ip, mode=?self.mode, destination=message.destination, protocol=message.protocol,
                 "Pia relay has no matching peer");
@@ -544,10 +553,22 @@ mod tests {
         host.seat(a,a,[2,0,192,168,1,11],1).unwrap();
         host.seat(b,b,[2,0,192,168,1,12],2).unwrap();
         let a_id=host.stations[&a].constant;
-        assert_eq!(relay_targets(&host.stations,b,a_id,0x7c,0),vec![a]);
-        assert_eq!(relay_targets(&host.stations,a,0,0x7c,0),vec![b]);
-        assert!(relay_targets(&host.stations,a,0xdeadbeef,0x7c,0).is_empty());
-        assert_eq!(relay_targets(&host.stations,a,1u64<<2, MESH_PROTOCOL,1),vec![b]);
+        assert_eq!(relay_targets(&host.stations,b,a_id,0x7c,0,&[]),vec![a]);
+        assert_eq!(relay_targets(&host.stations,a,0,0x7c,0,&[]),vec![b]);
+        assert!(relay_targets(&host.stations,a,0xdeadbeef,0x7c,0,&[]).is_empty());
+        assert_eq!(relay_targets(&host.stations,a,1u64<<2, MESH_PROTOCOL,1,&[]),vec![b]);
+    }
+
+    #[test]
+    fn broadcast_reliable_routes_by_inner_station_constant() {
+        let mut host=Pia4Host::new(0x12345678,[7;16],Ipv4Addr::new(192,168,1,10),
+            [2,0,192,168,1,10],crate::pokemon_sword_modes::GameMode::LinkTrade,false);
+        let a=Ipv4Addr::new(192,168,1,11);
+        let b=Ipv4Addr::new(192,168,1,12);
+        host.seat(a,a,[2,0,192,168,1,11],1).unwrap();
+        host.seat(b,b,[2,0,192,168,1,12],2).unwrap();
+        let b_id=host.stations[&b].constant;
+        assert_eq!(relay_targets(&host.stations,a,0,0x80,0,&[b_id]),vec![b]);
     }
 
     #[test]
