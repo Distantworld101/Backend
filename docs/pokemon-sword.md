@@ -20,7 +20,7 @@ The host binds UDP and TCP port 11452 for the `ldn_mitm` control protocol and UD
 - `LDN_BIND`: bind interface/address (default `0.0.0.0`).
 - `LDN_SCENE_ID`: local scene (default 60001, Link Trade).
 - `LDN_APP_VERSION`: advertisement app version (default 7).
-- `LDN_MAX_PARTICIPANTS`: maximum LDN nodes including the backend node (default 3 for Link Trade, 5 for Link Battle/Max Raid/Dynamax Adventure; range 2–8). The backend node is not counted as a player.
+- `LDN_MAX_PARTICIPANTS`: maximum LDN nodes including the backend node (default 3 for Link Trade, 5 for Link Battle/Max Raid/Dynamax Adventure; range 2–8). The backend coordinator occupies one LDN node; the defaults reserve one additional node beyond the intended two- or four-console party.
 - `LDN_APP_DATA_HEX`: override the generated 0x180-byte Sword application advertisement.
 
 The default advertisement is a minimal Link Trade-shaped advertisement with a random network id and session seed. `LDN_HOST_NAME` configures the LDN node name, not the full in-game profile. It does not include a real player profile or link-code state. Use an exact advertisement captured from a compatible client/host for retail validation. Link Battle scene selection is configurable but requires a verified scene ID. Max Raid and Dynamax Adventure scene selection is configurable, but they still require their own scene-specific advertisement payloads; setting `LDN_MODE` alone does not make those modes playable.
