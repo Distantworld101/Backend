@@ -94,9 +94,9 @@ pub fn decrypt(datagram:&[u8],key:&[u8;16],network_id:u32,source_mac:[u8;6])->an
     let nonce_bytes=iv(network_id,source_mac,nonce_bytes);
     let key=LessSafeKey::new(UnboundKey::new(&aead::AES_128_GCM,key).map_err(|_|anyhow::anyhow!("invalid AES key"))?);
     let nonce=RingNonce::assume_unique_for_key(nonce_bytes);
-    let tag=aead::Tag::try_from(&datagram[16..32]).map_err(|_|anyhow::anyhow!("invalid GCM tag"))?;
-    let mut body=datagram[HEADER_SIZE..].to_vec();
-    let plain=key.open_in_place_separate_tag(nonce,Aad::empty(),tag,&mut body,0..)
+    let mut sealed=body;
+    sealed.extend_from_slice(&datagram[16..32]);
+    let plain=key.open_in_place(nonce,Aad::empty(),&mut sealed)
         .map_err(|_|anyhow::anyhow!("Pia AES-GCM authentication failed"))?;
     Ok(plain.to_vec())
 }
@@ -134,11 +134,12 @@ pub fn encrypt(key:&[u8;16],network_id:u32,source_mac:[u8;6],nonce_bytes:[u8;8],
     let nonce=RingNonce::assume_unique_for_key(iv);
     let mut body=plaintext.to_vec();
     let rem=body.len()%16; if rem!=0 { body.extend(std::iter::repeat(0xff).take(16-rem)); }
-    let tag=key.seal_in_place_separate_tag(nonce,Aad::empty(),&mut body)
+    key.seal_in_place_append_tag(nonce,Aad::empty(),&mut body)
         .map_err(|_|anyhow::anyhow!("Pia encryption failed"))?;
+    let tag=body.split_off(body.len()-16);
     let mut out=Vec::with_capacity(HEADER_SIZE+body.len());
     out.extend_from_slice(&MAGIC); out.push(0x80|VERSION); out.push(0); out.extend_from_slice(&0u16.to_be_bytes());
-    out.extend_from_slice(&nonce_bytes); out.extend_from_slice(tag.as_ref()); out.extend_from_slice(&body);
+    out.extend_from_slice(&nonce_bytes); out.extend_from_slice(&tag); out.extend_from_slice(&body);
     Ok(out)
 }
 
