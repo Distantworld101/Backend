@@ -17,6 +17,7 @@ mod ldn_mitm;
 mod pia4;
 mod pia4_host;
 mod pia4_reliable;
+mod pia4_broadcast;
 mod scsi;
 mod sni_router;
 
