@@ -134,6 +134,19 @@ pub fn parse_messages(plain: &[u8]) -> anyhow::Result<Vec<Message>> {
     Ok(messages)
 }
 
+pub fn build_message(payload:&[u8],protocol:u8,port:u32,destination:u64,source:u64,flags:u8)->anyhow::Result<Vec<u8>> {
+    if payload.len()>u16::MAX as usize { bail!("Pia v4 message payload exceeds u16 length"); }
+    let mut out=Vec::with_capacity(24+payload.len()+3);
+    out.push(0x7f); out.push(flags);
+    out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    out.push(protocol); out.extend_from_slice(&(port & 0x00ff_ffff).to_be_bytes()[1..]);
+    out.extend_from_slice(&destination.to_be_bytes());
+    out.extend_from_slice(&source.to_be_bytes());
+    out.extend_from_slice(payload);
+    while out.len()%4!=0 { out.push(0); }
+    Ok(out)
+}
+
 pub fn encrypt(key:&[u8;16],network_id:u32,source_mac:[u8;6],nonce_bytes:[u8;8],plaintext:&[u8])->anyhow::Result<Vec<u8>> {
     let iv=iv(network_id,source_mac,nonce_bytes);
     let key=LessSafeKey::new(UnboundKey::new(&aead::AES_128_GCM,key).map_err(|_|anyhow::anyhow!("invalid AES key"))?);
@@ -170,9 +183,9 @@ mod tests {
     }
     #[test]
     fn pia4_message_header_decodes_protocol_and_station_ids() {
-        let mut p=vec![0x7f,0x09,0,3,0x24,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,2,3,0];
+        let p=build_message(&[1,2,3],0x24,0,0,0,0x09).unwrap();
         let parsed=parse_messages(&p).unwrap();
         assert_eq!(parsed.len(),1); assert_eq!(parsed[0].protocol,0x24);
-        assert_eq!(parsed[0].payload,vec![1,2,3]); p.clear();
+        assert_eq!(parsed[0].payload,vec![1,2,3]);
     }
 }
