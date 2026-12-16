@@ -75,7 +75,13 @@ fn parse_station_location(data:&[u8])->anyhow::Result<(usize,u64,u32)> {
 }
 
 fn ack(ack_id:u32)->Vec<u8> { let mut v=vec![5,0,0,0]; v.extend_from_slice(&ack_id.to_be_bytes()); v }
-fn relay_targets(stations:&BTreeMap<Ipv4Addr,Station>,sender:Ipv4Addr,destination:u64)->Vec<Ipv4Addr> {
+fn relay_targets(stations:&BTreeMap<Ipv4Addr,Station>,sender:Ipv4Addr,destination:u64,
+                   protocol:u8,port:u32)->Vec<Ipv4Addr> {
+    if protocol==MESH_PROTOCOL && port==1 {
+        if destination==0 { return stations.keys().copied().filter(|ip|*ip!=sender).collect(); }
+        return stations.values().filter(|s|s.ip!=sender && destination&(1u64<<s.index)!=0)
+            .map(|s|s.ip).collect();
+    }
     if destination==0 {
         stations.keys().copied().filter(|ip|*ip!=sender).collect()
     } else {
@@ -271,7 +277,7 @@ impl Pia4Host {
         if message.protocol==STATION_PROTOCOL || message.protocol==LOCAL_PROTOCOL || (message.protocol==MESH_PROTOCOL && message.port==0) {
             return Ok(());
         }
-        let targets=relay_targets(&self.stations,sender_ip,message.destination);
+        let targets=relay_targets(&self.stations,sender_ip,message.destination,message.protocol,message.port);
         if targets.is_empty() {
             tracing::trace!(%sender_ip, destination=message.destination, protocol=message.protocol,
                 "Pia relay has no matching peer");
@@ -303,7 +309,7 @@ impl Pia4Host {
     }
 
     async fn send_reliable_reply(&mut self,socket:&UdpSocket,ip:Ipv4Addr,station_constant:u64,
-                                 protocol:u8,port:u32,stream:u8,payload:&[u8])->anyhow::Result<()> {
+                                 station_index:u8,protocol:u8,port:u32,stream:u8,payload:&[u8])->anyhow::Result<()> {
         let key=(ip,protocol,port,stream);
         let sequence=self.reliable_tx.get(&key).copied().unwrap_or(1);
         let lowest_pending=self.reliable_pending.get(&key)
@@ -320,7 +326,9 @@ impl Pia4Host {
             frame=encoder.finish()?;
             0x19
         } else { 0x09 };
-        self.send_message(socket,ip,protocol,port,station_constant,outer_flags,&frame).await?;
+        let outer_destination=if protocol==MESH_PROTOCOL {1u64<<station_index}
+            else if protocol==0x80 {0} else {station_constant};
+        self.send_message(socket,ip,protocol,port,outer_destination,outer_flags,&frame).await?;
         self.reliable_pending.entry(key).or_default().insert(sequence,PendingReliable {
             payload:frame,outer_flags,last_sent:Instant::now(),retries:0,
         });
@@ -352,8 +360,12 @@ impl Pia4Host {
             Err(error)=>{tracing::trace!(%ip,error=%error,"invalid Sword reliable frame");return Ok(());}
         };
         let key=(ip,message.protocol,message.port,frame.stream_id);
-        let addressed_to_host=message.destination==self.host_constant
-            || frame.destinations.iter().any(|id|*id==self.host_constant);
+        let addressed_to_host=if message.protocol==MESH_PROTOCOL && message.port==1 {
+            message.destination==0 || message.destination==1 || message.destination&(1u64<<0)!=0
+        } else {
+            message.destination==self.host_constant
+                || frame.destinations.iter().any(|id|*id==self.host_constant)
+        };
         if !addressed_to_host { return Ok(()); }
         if !frame.is_application_data() {
             self.acknowledge_reliable(key,&frame,station_index);
@@ -369,26 +381,28 @@ impl Pia4Host {
                 if message.protocol==0x80 {Some(station_constant)} else {None},
                 if message.protocol==0x80 {Some(0)} else {None},
             );
+            let ack_destination=if message.protocol==MESH_PROTOCOL {1u64<<station_index}
+                else if message.protocol==0x80 {0} else {station_constant};
             if message.protocol==0x80 {
                 use std::io::Write;
                 let mut encoder=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());
                 encoder.write_all(&ack)?;
                 let compressed=encoder.finish()?;
-                self.send_message(socket,ip,message.protocol,message.port,station_constant,0x19,&compressed).await?;
+                self.send_message(socket,ip,message.protocol,message.port,ack_destination,0x19,&compressed).await?;
             } else {
-                self.send_message(socket,ip,message.protocol,message.port,station_constant,0x09,&ack).await?;
+                self.send_message(socket,ip,message.protocol,message.port,ack_destination,0x09,&ack).await?;
             }
         }
         if frame.is_application_data() {
             if message.protocol==MESH_PROTOCOL && message.port==1 && frame.payload.first()==Some(&0x04) {
-                self.send_reliable_reply(socket,ip,station_constant,MESH_PROTOCOL,1,frame.stream_id,&[0x08,0]).await?;
+                self.send_reliable_reply(socket,ip,station_constant,station_index,MESH_PROTOCOL,1,frame.stream_id,&[0x08,0]).await?;
                 self.mesh_counter=self.mesh_counter.wrapping_add(1);
                 if let Some(station)=self.stations.get_mut(&ip) { station.joined=false; }
             }
             for (protocol,port,response) in crate::pokemon_sword_modes::sync_handshake_responses(
                 message.protocol,message.port,&frame.payload,
             ) {
-                self.send_reliable_reply(socket,ip,station_constant,protocol,port,frame.stream_id,&response).await?;
+                self.send_reliable_reply(socket,ip,station_constant,station_index,protocol,port,frame.stream_id,&response).await?;
             }
         }
         tracing::trace!(%ip,station_index,protocol=message.protocol,port=message.port,
@@ -503,9 +517,10 @@ mod tests {
         host.seat(a,a,[2,0,192,168,1,11],1).unwrap();
         host.seat(b,b,[2,0,192,168,1,12],2).unwrap();
         let a_id=host.stations[&a].constant;
-        assert_eq!(relay_targets(&host.stations,b,a_id),vec![a]);
-        assert_eq!(relay_targets(&host.stations,a,0),vec![b]);
-        assert!(relay_targets(&host.stations,a,0xdeadbeef).is_empty());
+        assert_eq!(relay_targets(&host.stations,b,a_id,0x7c,0),vec![a]);
+        assert_eq!(relay_targets(&host.stations,a,0,0x7c,0),vec![b]);
+        assert!(relay_targets(&host.stations,a,0xdeadbeef,0x7c,0).is_empty());
+        assert_eq!(relay_targets(&host.stations,a,1, MESH_PROTOCOL,1),vec![b]);
     }
 
     #[test]
