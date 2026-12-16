@@ -23,6 +23,8 @@ pub struct Pia4Host {
     network_id:u32, session_key:[u8;16], host_ip:Ipv4Addr, host_mac:[u8;6],
     host_constant:u64, host_variable:u32, service_variable:u32, local_network_id:u32,
     host_location:Vec<u8>, stations:BTreeMap<Ipv4Addr,Station>,
+    reliable_rx:BTreeMap<(Ipv4Addr,u8,u32,u8),crate::pia4_reliable::ReliableRx>,
+    reliable_tx:BTreeMap<(Ipv4Addr,u8,u32,u8),u16>,
     sequence:u32, mesh_counter:u32, last_update:Instant, last_mesh:Instant,
 }
 
@@ -113,7 +115,7 @@ impl Pia4Host {
         let local_network_id=random_u32();
         let host_location=station_location(host_ip,host_constant,host_variable,service_variable);
         Self {network_id,session_key,host_ip,host_mac,host_constant,host_variable,service_variable,
-            local_network_id,host_location,stations:BTreeMap::new(),sequence:1,mesh_counter:0,
+            local_network_id,host_location,stations:BTreeMap::new(),reliable_rx:BTreeMap::new(),reliable_tx:BTreeMap::new(),sequence:1,mesh_counter:0,
             last_update:Instant::now()-Duration::from_secs(1),last_mesh:Instant::now()}
     }
 
@@ -218,7 +220,7 @@ impl Pia4Host {
     async fn relay_message(&self, socket:&UdpSocket, sender_ip:Ipv4Addr,
                            message:&crate::pia4::Message)->anyhow::Result<()> {
         // Station/local-session/mesh control traffic is terminated by this host, never relayed.
-        if matches!(message.protocol, STATION_PROTOCOL | LOCAL_PROTOCOL | MESH_PROTOCOL) {
+        if message.protocol==STATION_PROTOCOL || message.protocol==LOCAL_PROTOCOL || (message.protocol==MESH_PROTOCOL && message.port==0) {
             return Ok(());
         }
         let targets=relay_targets(&self.stations,sender_ip,message.destination);
@@ -252,6 +254,68 @@ impl Pia4Host {
         Ok(())
     }
 
+    async fn send_reliable_reply(&mut self,socket:&UdpSocket,ip:Ipv4Addr,station_constant:u64,
+                                 protocol:u8,port:u32,stream:u8,payload:&[u8])->anyhow::Result<()> {
+        let key=(ip,protocol,port,stream);
+        let sequence=self.reliable_tx.get(&key).copied().unwrap_or(1);
+        self.reliable_tx.insert(key,sequence.wrapping_add(1));
+        let destinations=if protocol==0x80 { vec![station_constant] } else { Vec::new() };
+        let mut frame=crate::pia4_reliable::build_data_frame(
+            stream,sequence,sequence,&destinations,payload,sequence==1,
+        )?;
+        let outer_flags=if protocol==0x80 {
+            use std::io::Write;
+            let mut encoder=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());
+            encoder.write_all(&frame)?;
+            frame=encoder.finish()?;
+            0x19
+        } else { 0x09 };
+        self.send_message(socket,ip,protocol,port,station_constant,outer_flags,&frame).await
+    }
+
+    async fn handle_reliable(&mut self,socket:&UdpSocket,ip:Ipv4Addr,station_index:u8,
+                             station_constant:u64,message:&crate::pia4::Message)->anyhow::Result<()> {
+        if !matches!(message.protocol,0x7c|0x80) { return Ok(()); }
+        let frame=match crate::pia4_reliable::ReliableFrame::parse(&message.payload) {
+            Ok(frame)=>frame,
+            Err(error)=>{tracing::trace!(%ip,error=%error,"invalid Sword reliable frame");return Ok(());}
+        };
+        let addressed_to_host=message.destination==self.host_constant
+            || frame.destinations.iter().any(|id|*id==self.host_constant);
+        if !addressed_to_host { return Ok(()); }
+        let key=(ip,message.protocol,message.port,frame.stream_id);
+        let next={
+            let rx=self.reliable_rx.entry(key).or_default();
+            rx.observe(&frame)
+        };
+        if let Some(next_sequence)=next {
+            let ack=crate::pia4_reliable::build_ack_frame(
+                frame.stream_id,next_sequence,
+                if message.protocol==0x80 {Some(station_constant)} else {None},
+                if message.protocol==0x80 {Some(0)} else {None},
+            );
+            if message.protocol==0x80 {
+                use std::io::Write;
+                let mut encoder=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());
+                encoder.write_all(&ack)?;
+                let compressed=encoder.finish()?;
+                self.send_message(socket,ip,message.protocol,message.port,station_constant,0x19,&compressed).await?;
+            } else {
+                self.send_message(socket,ip,message.protocol,message.port,station_constant,0x09,&ack).await?;
+            }
+        }
+        if frame.is_application_data() {
+            for (protocol,port,response) in crate::pokemon_sword_modes::sync_handshake_responses(
+                message.protocol,message.port,&frame.payload,
+            ) {
+                self.send_reliable_reply(socket,ip,station_constant,protocol,port,frame.stream_id,&response).await?;
+            }
+        }
+        tracing::trace!(%ip,station_index,protocol=message.protocol,port=message.port,
+            stream=frame.stream_id,sequence=frame.sequence,"Sword reliable frame handled");
+        Ok(())
+    }
+
     pub async fn on_datagram(&mut self,socket:&UdpSocket,data:&[u8],src_ip:Ipv4Addr)->anyhow::Result<()> {
         let Some(station)=self.stations.get(&src_ip) else { return Ok(()); };
         let mac=station.mac;
@@ -268,6 +332,7 @@ impl Pia4Host {
                     if let Some(st)=self.stations.get_mut(&src_ip) { st.update_acked=st.update_acked.max(seq); }
                 }
                 STATION_PROTOCOL => self.handle_station(socket,src_ip,index,constant,&m.payload).await?,
+                0x7c | 0x80 => self.handle_reliable(socket,src_ip,index,constant,&m).await?,
                 MESH_PROTOCOL if m.port==0 && m.payload.first()==Some(&JOIN_REQUEST) => {
                     let ack_id=last_ack_id(&m.payload);
                     self.send_message(socket,src_ip,STATION_PROTOCOL,0,0,0x01,&ack(ack_id)).await?;
