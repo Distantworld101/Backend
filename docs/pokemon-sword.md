@@ -1,96 +1,64 @@
-# Pokémon Sword (version 1.3.2)
+# Pokémon Sword (version 1.3.2): LDN/Pia local wireless
 
-## Verified identity and protocol facts
+## Correct transport
+
+This integration targets **local-wireless multiplayer through `ldn_mitm`**, not Nintendo's
+NEX internet service. Sword does not need a NEX access key for this path. Do not configure
+Sword to use Rustendo's `nex-auth` or `nex-secure` services, and do not attempt NEX ticket
+granting or a NEX PRUDP Lite handshake as part of this local-wireless integration.
+
+The layers are distinct:
+
+1. `ldn_mitm` provides local-network discovery and station association.
+2. The host handles the LDN-over-IP transport: UDP discovery (`Scan` / `ScanResp`) and
+   TCP station association (`Connect` / `SyncNetwork`), conventionally on port 11452.
+3. Once associated, Sword's game-level Pia v4 protocol carries trade, raid, and adventure
+   traffic between peers. LDN association is not itself a Pia session handshake.
+
+The documented IP-host flow uses a 10-byte LAN packet header, a 0x480-byte
+`NetworkInfo` discovery response, and a 0x40-byte `NodeInfo` connect payload. The TCP
+connection remains open after `SyncNetwork`; forwarding UDP discovery alone is insufficient
+to join a room. The host must advertise a reachable node-0 address, and the network/session
+identifiers and Pia key derivation must agree or peers may associate but silently drop Pia
+traffic.
+
+## Sword profile
 
 - Application title ID: `0100ABF008968000`.
-- Target retail update: `1.3.2`.
-- Rustendo profile selector: `NEX_GAME=pokemon-sword`.
-- Switch NEX uses PRUDP Lite over a TLS WebSocket. This is distinct from the peer-to-peer Pia protocol.
-- Sword/Shield use Pia protocol version 4 for the documented local-wireless Link Trade path.
-
-## NEX access key and handshake status
-
-**The Sword NEX access key is not verified.** It is not the title ID, the Pia game key, or the LDN passphrase. NEX access keys are title-specific and are used by the transport's packet-signature/checksum machinery; they must be read from the relevant game's client configuration or confirmed from an authorized retail-client trace. No Sword NEX access key was found in the public Sword/Shield protocol references consulted for this implementation.
-
-Do not substitute ACNH's `v43a10em`, another game's key, or the Pia game key below. Rustendo intentionally requires `NEX_ACCESS_KEY` at runtime and does not commit a guessed value.
-
-The current shared NEX auth and secure implementations support PRUDP Lite/WebSocket and the ticket-granting flow, but their supported-function values and RMC behavior are currently based on existing generic/ACNH validation. They have **not** been verified against a Sword 1.3.2 client handshake. A successful Rustendo unit test with a synthetic client is not proof of retail Sword compatibility.
-
-Configure the title-specific value only as a protected runtime secret:
-
-```sh
-NEX_GAME=pokemon-sword
-NEX_ACCESS_KEY='<verified Sword NEX access key>'
-NEX_SECURE_KEY='<random secret of at least 16 characters>'
-NEX_SECURE_URL='wss://<your-host>:60001'
-NEX_TRANSPORT=websocket
-NEX_CERT_FILE='data/certs/server.pem'
-NEX_KEY_FILE='data/certs/server.key'
-```
-
-Start `rustendo nex-auth` and `rustendo nex-secure` as separate processes with the same title-specific NEX access key, secure key, certificate configuration, and account signing-key environment. The game must be configured to reach these endpoints through an authorized endpoint-redirection/configuration mechanism.
-
-## Do not confuse the Pia/LDN keys with NEX
-
-Public Sword/Shield reverse-engineering notes identify these values for the local-wireless path:
-
-- Pia game key: `p1frXqxmeCZWFv0X` (16 ASCII bytes).
-- LDN passphrase: `W3GoSMEn7RIIUQ89rzqBHGhGferRNb7K18ZBq2aNuj8Us9RO9Q9JYyGOZlLy8MYL` (64 bytes).
-- Link Trade local-communication ID: `0x0100ABF008968000`.
+- Target update: `1.3.2`.
 - Pia protocol version: `4`.
+- Pia game key: `p1frXqxmeCZWFv0X`.
+- LDN passphrase:
+  `W3GoSMEn7RIIUQ89rzqBHGhGferRNb7k18ZBq2aNuj8Us9RO9Q9JYyGOZlLy8MYL`.
 
-These values are used by Pia/LDN local-wireless cryptography and discovery. They do **not** authenticate a client to the NEX auth or secure server and cannot be used as `NEX_ACCESS_KEY`. Rustendo does not yet implement the Switch LDN radio/network layer.
+The Pia game key and LDN passphrase serve different protocol layers. Neither is a NEX
+access key. These public game constants are kept in `pokemon_sword.rs`; no NEX credential
+is required or stored for the Sword LDN profile.
 
-## Matchmaking and Link Trade
+## Game modes and current implementation status
 
-The Rustendo NEX crate already contains generic MatchMaking/MatchmakeExtension handlers, session creation/joining, browse criteria, participant notifications, station registration, NAT traversal hooks, and simulated two-client unit tests. Those tests validate the server's internal session lifecycle; the crate itself marks several wire layouts and method numbers as not yet checked against a Switch capture. They do not validate Sword's exact requests.
+The lobby-policy module currently models roster and lifecycle rules for Link Battles,
+Max Raid Battles, and Dynamax Adventures. It is **not** a working LDN/Pia server and does
+not establish retail-client connectivity.
 
-Public Sword/Shield Link Trade documentation describes the game-level Pia flow after two stations are associated: exchange 3456-byte player snapshots using protocol `0x84`; acknowledge fragments and transfers; then exchange trade RPCs, offers, readiness, acceptances, and the confirmation ladder. This game-level protocol is separate from NEX matchmaking. The documented local trade session uses scene `60001`, a two-player capacity, and application version `7`; those local-wireless values must not be assumed to be NEX MatchmakeSession fields without a retail online trace.
+Not yet implemented or validated in this repository:
 
-### Required evidence before implementing Sword-specific RMC handlers
+- LDN LAN packet codec and UDP discovery responder.
+- TCP `Connect` / `SyncNetwork` association server and live station table.
+- Correct `NetworkInfo`, `NodeInfo`, session ID, SSID, and Pia session-key derivation.
+- Sword Pia v4 framing, encryption, reliability, fragmentation, and peer routing.
+- Link Trade, Max Raid, and Dynamax Adventure game-message handlers and retail-client tests.
+- Link Battle protocol support; public reverse-engineering references do not document a
+  working Sword/Shield Link Battle implementation.
 
-1. A Sword 1.3.2 client trace showing the auth WebSocket handshake, SYN/CONNECT exchange, ticket request, and secure-server CONNECT. Redact bearer/id tokens, tickets, session keys, account IDs, and personal station addresses before sharing.
-2. A trace of both clients creating/searching/joining a Link Trade, including RMC protocol ID, method ID, and parameter/response bytes. Remove authentication material and personal identifiers.
-3. The title-specific NEX access key confirmed from the authorized client configuration or a known-good handshake. Keep it in a secret manager or environment variable, never in Git.
-4. Two-client validation showing both clients receive the same gathering/session key, receive participant notifications, obtain the correct host station URL, complete NAT negotiation, and establish the Pia connection.
-5. A retail trade test confirming the snapshot exchange and trade state machine complete without corrupting either save.
+Do not treat the existing lobby state-machine unit tests as protocol or retail compatibility
+tests. End-to-end validation requires at least two Sword 1.3.2 clients using local wireless
+with `ldn_mitm`, with packet captures confirming discovery, TCP association, Pia session
+establishment, and each supported mode.
 
-Without those captures, implementing guessed Sword-specific method numbers or payload layouts would risk a server that appears to match clients but fails at the Pia connection or trade screen.
+## Running alongside Rustendo
 
-## Current implementation status
-
-- [x] Add a versioned Sword title profile and select its title ID with `NEX_GAME=pokemon-sword`.
-- [x] Reuse the shared NEX auth and secure transport entry points.
-- [x] Confirm public Sword/Shield Pia/LDN protocol facts and distinguish them from NEX credentials.
-- [x] Confirm Rustendo has generic two-client matchmaking/session unit tests.
-- [ ] Verify the Sword 1.3.2 NEX access key and retail PRUDP Lite handshake.
-- [ ] Capture Sword-specific RMC matchmaking requests and responses.
-- [ ] Validate online Link Trade matchmaking and NAT traversal between two retail clients.
-- [ ] Implement/validate the Sword Pia session and trade application flow end to end.
-
-Until the unchecked items pass, this is an integration scaffold, not working Sword online multiplayer. Do not use modified saves, injected Pokémon, or gameplay cheats in online tests.
-
-
-## Sword online game-mode implementation
-
-Rustendo now includes `crates/rustendo/src/pokemon_sword_modes.rs`, a tested game-mode lobby policy/state layer for:
-
-- **Link Battles:** Single and Double use two human seats; Multi uses four. Link-code matching, duplicate/capacity checks, readiness, and host-only start are enforced. Unlike cooperative modes, Link Battles cannot be started with computer-partner fill.
-- **Max Raid Battles:** four seats, host readiness/start, optional support-partner fill for unoccupied seats, and a host-controlled completion transition.
-- **Dynamax Adventures:** four seats, optional computer-partner fill, and a four-step expedition lifecycle (three route encounters followed by the legendary encounter).
-
-The module records the publicly documented local Pia/LDN values for context: Pia v4, Max Raid local scene 60006, Dynamax Adventure local scene 50000, and holder IDs 7000/8000. **These are local-wireless values, not verified NEX online matchmaking IDs.** The module is an in-process policy/state machine; it does not yet parse or emit Sword's Pia protobuf messages, provide NEX online matchmaking handlers for these modes, run Pokémon battle simulation, select raid/adventure encounter data, or implement retail host migration.
-
-Public protocol notes describe Max Raid lobby messages on reliable Pia 0x80 and battle traffic on 0x7C; Dynamax Adventures use holder 7000 for the lobby and 8000 between encounters. The available public reverse-engineering reference explicitly lists Sword/Shield Link Battle protocol support as unimplemented. Accordingly, the new tests validate Rustendo's roster and lifecycle rules only, not a real Switch client handshake or end-to-end mode.
-
-### Validation checklist
-
-- [x] Add distinct mode policy for Link Battle Single/Double/Multi, Max Raid, and Dynamax Adventure.
-- [x] Enforce room capacities, link-code equality, duplicate rejection, readiness, and host authorization.
-- [x] Add support-partner fill for raid/adventure sessions only.
-- [x] Add unit tests for the above policy and lifecycle transitions.
-- [ ] Implement Sword-specific NEX matchmaking request/response layouts from online captures.
-- [ ] Implement Pia v4 discovery, session establishment, reliable message routing, and host migration.
-- [ ] Implement/validate Max Raid and Dynamax Adventure protobuf holders and battle stream against retail clients.
-- [ ] Reverse-engineer and validate Link Battle online protocol.
-- [ ] Run two- and four-client end-to-end tests on Sword 1.3.2.
+The existing `nex-auth` and `nex-secure` subcommands remain available for other titles,
+including the existing ACNH profile. They are not part of Sword local wireless. The current
+repository does not yet expose a production-ready Sword LDN host command; use a compatible
+`ldn_mitm` host/relay implementation until the LDN/Pia server is implemented here.
