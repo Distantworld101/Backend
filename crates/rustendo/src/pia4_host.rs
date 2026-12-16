@@ -338,8 +338,14 @@ impl Pia4Host {
                     if let Some(st)=self.stations.get_mut(&src_ip) { st.update_acked=st.update_acked.max(seq); }
                 }
                 STATION_PROTOCOL => self.handle_station(socket,src_ip,index,constant,&m.payload).await?,
-                0x7c | 0x80 => self.handle_reliable(socket,src_ip,index,constant,&m).await?,
-                MESH_PROTOCOL if m.port==1 => self.handle_reliable(socket,src_ip,index,constant,&m).await?,
+                0x7c | 0x80 => {
+                    self.handle_reliable(socket,src_ip,index,constant,&m).await?;
+                    self.relay_message(socket,src_ip,&m).await?;
+                }
+                MESH_PROTOCOL if m.port==1 => {
+                    self.handle_reliable(socket,src_ip,index,constant,&m).await?;
+                    self.relay_message(socket,src_ip,&m).await?;
+                },
                 RTT_PROTOCOL if m.payload.len()>=16 => {
                     let mut response=m.payload.clone();
                     response[0]=1;
