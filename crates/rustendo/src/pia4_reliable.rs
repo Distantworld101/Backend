@@ -49,6 +49,7 @@ impl ReliableFrame {
 
 #[derive(Clone,Debug,Default)]
 pub struct ReliableRx {
+    stream_id:Option<u8>,
     next_sequence:Option<u16>,
 }
 
@@ -59,7 +60,9 @@ impl ReliableRx {
         if !frame.is_application_data() || frame.sequence==0 || frame.sequence==u16::MAX {
             return None;
         }
+        if self.stream_id.is_some_and(|stream|stream!=frame.stream_id) { return None; }
         if self.next_sequence.is_none() && frame.flags&0x08==0 { return None; }
+        self.stream_id.get_or_insert(frame.stream_id);
         let next=self.next_sequence.get_or_insert(frame.sequence);
         if frame.sequence==*next {
             *next=next.wrapping_add(1);
