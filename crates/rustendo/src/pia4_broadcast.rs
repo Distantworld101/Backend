@@ -123,6 +123,7 @@ impl Receiver{
         match packet {
             Packet::Control{sequence,total,chunk_size,..}=>{
                 self.peer_sequence=sequence; self.total=Some(total); self.chunk_size=Some(chunk_size);
+                self.indexes.clear(); self.fragments.clear();
                 Ok(Vec::new())
             }
             Packet::Data{sequence,index,body,..}=>{
@@ -226,7 +227,7 @@ mod tests{
         assert!(receiver.feed(&control).unwrap().is_empty());
         let (second,_)=build_fragment(2,1,b"def",0,false).unwrap();
         let ack=receiver.feed(&second).unwrap();
-        match parse(&ack[0]).unwrap(){Packet::Ack{base,mask,..}=>{assert_eq!(base,0);assert_eq!(mask,0);},_=>panic!("not ack")}
+        match parse(&ack[0]).unwrap(){Packet::Ack{base,mask,..}=>{assert_eq!(base,0);assert_eq!(mask,1);},_=>panic!("not ack")}
         let (first,_)=build_fragment(1,0,b"abc",0,false).unwrap();
         receiver.feed(&first).unwrap();
         assert_eq!(receiver.payload().unwrap(),b"abcdef");
