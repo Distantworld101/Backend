@@ -34,7 +34,7 @@ The default advertisement is a minimal Link Trade-shaped advertisement with a ra
 - Pia 0x14 station connection request/response, 0x24 local-session update/ack, and the initial 0x18 mesh join response/update bootstrap.
 - Pia v4 reliable frame parsing, cumulative acknowledgements for host-addressed 0x7C/0x80 and mesh-port-1 traffic, retransmission of host-generated reliable replies, and RTT request responses.
 - Optional UDP hub routing: when `LDN_PIA_RELAY=1`, station locations advertise the host endpoint and the host authenticates each incoming packet against the station MAC before forwarding it to the addressed peer. Relayed packets are re-encrypted under the host MAC while preserving their inner Pia source/destination IDs.
-- Byte-exact sync-framework ping/block readiness replies (message 97 and 60000) used during the Sword session handshake.
+- Stateful sync-framework ping rounds for holders 97, 110, 120, and 130, followed by the measured BlockDataHolder result/imReady exchange (message 60000).
 - Binary registration, `ldn-mitm` command, direct codec dependencies, configurable LDN scene mode and advertised host node name.
 - Optional Sword-title host presence reporting using `LDN_HOST_PLAYER_ID` and `RUSTENDO_INTERNAL_KEY`; existing NEX presence startup remains title-configured as before.
 
