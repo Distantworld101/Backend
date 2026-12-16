@@ -4,7 +4,7 @@ use anyhow::{bail, Context};
 
 pub const HEADER_SIZE:usize=9;
 pub const ACK_SIZE:usize=0x260;
-pub const MAX_PAYLOAD:usize=0x588;
+pub const MAX_PAYLOAD:usize=0x57f;
 
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct ReliableFrame {
@@ -67,6 +67,24 @@ impl ReliableRx {
     }
 }
 
+pub fn build_data_frame(stream_id:u8,sequence:u16,lowest_pending:u16,
+                       destinations:&[u64],payload:&[u8],initial:bool)->anyhow::Result<Vec<u8>> {
+    if destinations.len()>=0x20 { bail!("too many Pia reliable destinations"); }
+    if payload.len()>MAX_PAYLOAD.saturating_sub(destinations.len()*8) || payload.len()>u16::MAX as usize {
+        bail!("Pia reliable payload too large");
+    }
+    let mut out=Vec::with_capacity(HEADER_SIZE+destinations.len()*8+payload.len());
+    out.push(if initial {0x0f}else{0x07});
+    out.push(stream_id);
+    out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    out.extend_from_slice(&sequence.to_be_bytes());
+    out.extend_from_slice(&lowest_pending.to_be_bytes());
+    out.push(destinations.len() as u8);
+    for id in destinations { out.extend_from_slice(&id.to_be_bytes()); }
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
 pub fn build_ack_frame(stream_id:u8,next_sequence:u16,destination:Option<u64>,
                        station_index:Option<u8>)->Vec<u8> {
     let mut ack=vec![0u8;ACK_SIZE];
@@ -126,6 +144,12 @@ mod tests {
         assert_eq!(rx.observe(&three),Some(2));
         assert_eq!(rx.observe(&two),Some(3));
         assert_eq!(rx.observe(&three),Some(4));
+    }
+
+    #[test]
+    fn builds_retail_shaped_first_data_message() {
+        let frame=build_data_frame(0,1,1,&[],&[0x61,0,0,0,0x0a,0],true).unwrap();
+        assert_eq!(frame,vec![0x0f,0,0,6,0,1,0,1,0,0x61,0,0,0,0x0a,0]);
     }
 
     #[test]
