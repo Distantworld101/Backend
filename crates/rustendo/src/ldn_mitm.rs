@@ -179,17 +179,17 @@ fn set_node(info: &mut [u8], index: usize, node: &[u8;NODE_INFO_SIZE]) {
     info[OFF_NODE_COUNT] = info[OFF_NODE_COUNT].max((index+1) as u8);
 }
 
-fn make_node_from_connect(payload: &[u8], index: usize, fallback_ip: Ipv4Addr) -> anyhow::Result<[u8;NODE_INFO_SIZE]> {
+fn make_node_from_connect(payload: &[u8], index: usize, fallback_ip: Ipv4Addr, relay_ip: Option<Ipv4Addr>) -> anyhow::Result<[u8;NODE_INFO_SIZE]> {
     if payload.len() < NODE_INFO_SIZE { bail!("Connect payload must contain 0x40-byte NodeInfo"); }
     let mut node: [u8;NODE_INFO_SIZE] = payload[..NODE_INFO_SIZE].try_into()?;
     let ip = Ipv4Addr::new(node[3],node[2],node[1],node[0]);
-    let ip = if ip.is_unspecified() { fallback_ip } else { ip };
+    let ip = relay_ip.unwrap_or_else(|| if ip.is_unspecified() { fallback_ip } else { ip });
     node[..4].copy_from_slice(&ip.octets().into_iter().rev().collect::<Vec<_>>());
     node[0x0a] = index as u8; node[0x0b] = 1;
     Ok(node)
 }
 
-async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<State>>, pia_host: Arc<Mutex<crate::pia4_host::Pia4Host>>) -> anyhow::Result<()> {
+async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<State>>, pia_host: Arc<Mutex<crate::pia4_host::Pia4Host>>, host_ip: Ipv4Addr, relay_mode: bool) -> anyhow::Result<()> {
     let (kind, payload) = read_frame(&mut stream).await?;
     if kind != CONNECT { bail!("expected Connect (2), got {kind}"); }
     let index = {
@@ -200,7 +200,7 @@ async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<Stat
         }).ok_or_else(|| anyhow::anyhow!("LDN network is full"))?
     };
     let peer_ip = match peer.ip() { std::net::IpAddr::V4(v) => v, _ => bail!("IPv6 peers are not supported by this LDN host") };
-    let node = make_node_from_connect(&payload, index, peer_ip)?;
+    let node = make_node_from_connect(&payload, index, peer_ip, if relay_mode {Some(host_ip)} else {None})?;
     let node_ip = Ipv4Addr::new(node[3],node[2],node[1],node[0]);
     let node_mac: [u8;6] = node[4..10].try_into()?;
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -215,7 +215,7 @@ async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<Stat
         for seat in s.seats.values() { let _ = seat.tx.send(sync.clone()); }
         id
     };
-    pia_host.lock().await.seat(node_ip,node_mac,index as u8);
+    pia_host.lock().await.seat(peer_ip,node_ip,node_mac,index as u8)?;
     tracing::info!(%peer, index, "LDN station associated; SyncNetwork sent");
     let mut discard = [0u8;1024];
     loop {
@@ -246,6 +246,7 @@ async fn tcp_peer(mut stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<Stat
 pub async fn run() -> anyhow::Result<()> {
     let host_ip: Ipv4Addr = std::env::var("LDN_HOST_IP").context("set LDN_HOST_IP to the LAN IPv4 address advertised to Switch clients")?.parse()?;
     let host_mac = node_mac(host_ip);
+    let relay_mode = std::env::var("LDN_PIA_RELAY").map(|v| matches!(v.as_str(),"1"|"true"|"yes")).unwrap_or(false);
     let mode = std::env::var("LDN_MODE").unwrap_or_else(|_| "link-trade".into());
     let default_scene = match mode.as_str() {
         "link-trade" => crate::pokemon_sword_modes::LINK_TRADE_LDN_SCENE,
@@ -274,7 +275,7 @@ pub async fn run() -> anyhow::Result<()> {
     let udp = UdpSocket::bind((bind.as_str(), PORT)).await.context("bind LDN UDP discovery :11452")?;
     let tcp = TcpListener::bind((bind.as_str(), PORT)).await.context("bind LDN TCP association :11452")?;
     let pia = UdpSocket::bind((bind.as_str(), PIA_PORT)).await.context("bind Pia UDP :12345")?;
-    let pia_host = Arc::new(Mutex::new(crate::pia4_host::Pia4Host::new(network_id,key,host_ip,host_mac)));
+    let pia_host = Arc::new(Mutex::new(crate::pia4_host::Pia4Host::new(network_id,key,host_ip,host_mac,relay_mode)));
     // Presence is opt-in because this process needs an authenticated account-service identity.
     // It is deliberately title-scoped and does not read or modify NEX_TITLE_ID.
     let presence_pid = std::env::var("LDN_HOST_PLAYER_ID").ok()
@@ -293,7 +294,7 @@ pub async fn run() -> anyhow::Result<()> {
         }
     }
     let _presence_guard = PresenceGuard(presence_pid.zip(presence.clone()).map(|(pid, reporter)| (reporter, pid)));
-    tracing::info!(%host_ip, scene, app_version, "Sword LDN/Pia host listening on UDP+TCP :11452 and UDP :12345");
+    tracing::info!(%host_ip, scene, app_version, relay_mode, "Sword LDN/Pia host listening on UDP+TCP :11452 and UDP :12345");
     let s1 = state.clone();
     tokio::spawn(async move {
         let mut buf = [0u8;4096];
@@ -309,7 +310,7 @@ pub async fn run() -> anyhow::Result<()> {
     tokio::spawn(async move {
         loop {
             match tcp.accept().await {
-                Ok((stream, peer)) => { let s=s2.clone(); let p=pia_host_accept.clone(); tokio::spawn(async move { if let Err(e)=tcp_peer(stream,peer,s,p).await { tracing::debug!(%peer,error=%e,"LDN TCP association ended"); } }); }
+                Ok((stream, peer)) => { let s=s2.clone(); let p=pia_host_accept.clone(); tokio::spawn(async move { if let Err(e)=tcp_peer(stream,peer,s,p,host_ip,relay_mode).await { tracing::debug!(%peer,error=%e,"LDN TCP association ended"); } }); }
                 Err(e) => tracing::warn!(error=%e,"LDN TCP accept failed"),
             }
         }
@@ -321,7 +322,7 @@ pub async fn run() -> anyhow::Result<()> {
             got = pia.recv_from(&mut packet) => {
                 let (n, peer)=got?;
                 let peer_ip=match peer.ip() { std::net::IpAddr::V4(v)=>v, _=>continue };
-                if let Err(e)=pia_host.lock().await.on_datagram(&pia,&packet[..n],peer_ip).await {
+                if let Err(e)=pia_host.lock().await.on_datagram(&pia,&packet[..n],peer).await {
                     tracing::debug!(%peer,error=%e,"Pia v4 station handler rejected message");
                 }
             }
