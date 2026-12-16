@@ -70,7 +70,7 @@ fn aes128_encrypt_block(key:&[u8;16], input:&[u8;16])->[u8;16] {
 
 pub fn session_key(game_key:&[u8;16], seed:u32)->[u8;16] {
     let mut s=[0u32;4]; let mut t=seed;
-    for i in 1..=4 { t^=t>>30; t=t.wrapping_mul(0x6c07_8965).wrapping_add(i); s[i-1]=t; }
+    for i in 1..=4 { t^=t>>30; t=t.wrapping_mul(0x6c07_8965).wrapping_add(i); s[(i-1) as usize]=t; }
     let mut random=[0u8;16];
     for i in 0..4 {
         let s0=s[0]; let s3=s[3];
