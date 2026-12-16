@@ -1,6 +1,7 @@
 //! Sword/Shield Pia v4 AES-GCM and message framing primitives.
 //! Packet layout and LDN key/IV derivation are based on documented retail Sword 1.3.2 captures.
 use anyhow::bail;
+use std::io::Read;
 use ring::aead::{self, Aad, LessSafeKey, Nonce as RingNonce, UnboundKey};
 
 pub const MAGIC: [u8;4] = [0x32,0xab,0x98,0x64];
@@ -120,9 +121,14 @@ pub fn parse_messages(plain: &[u8]) -> anyhow::Result<Vec<Message>> {
         let size=fields[1] as usize;
         if size>plain.len().saturating_sub(offset) { bail!("Pia message exceeds payload"); }
         let proto_port=fields[2] as u32;
+        let mut payload=plain[offset..offset+size].to_vec();
+        if fields[0] as u8 & 0x10 != 0 && !payload.is_empty() {
+            let mut decoded=Vec::new();
+            flate2::read::ZlibDecoder::new(payload.as_slice()).take(4*1024*1024).read_to_end(&mut decoded)?;
+            payload=decoded;
+        }
         messages.push(Message { flags:fields[0] as u8, protocol:(proto_port>>24) as u8,
-            port:proto_port&0x00ff_ffff, destination:fields[3], source:fields[4],
-            payload:plain[offset..offset+size].to_vec() });
+            port:proto_port&0x00ff_ffff, destination:fields[3], source:fields[4], payload });
         offset=(offset+size+3)&!3;
     }
     Ok(messages)
