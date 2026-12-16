@@ -1,5 +1,5 @@
 //! Pia v4 ReliableBroadcastProtocol (0x84), used for Sword/Shield 3456-byte player snapshots.
-use anyhow::{bail,Context};
+use anyhow::bail;
 use std::collections::{BTreeMap,BTreeSet};
 
 pub const PROTOCOL:u8=0x84;
@@ -120,10 +120,10 @@ pub struct Receiver{
 impl Receiver{
     pub fn feed(&mut self,data:&[u8])->anyhow::Result<Vec<Vec<u8>>>{
         let packet=parse(data)?;
-        let peer=match packet {
+        match packet {
             Packet::Control{sequence,total,chunk_size,..}=>{
                 self.peer_sequence=sequence; self.total=Some(total); self.chunk_size=Some(chunk_size);
-                return Ok(Vec::new());
+                Ok(Vec::new())
             }
             Packet::Data{sequence,index,body,..}=>{
                 self.peer_sequence=sequence;
@@ -131,14 +131,14 @@ impl Receiver{
                 self.fragments.insert(index,body);
                 let (base,mask)=ack_fields(&self.indexes);
                 let ack=build_ack(self.next(),base,mask,self.peer_sequence);
-                return Ok(vec![ack]);
+                Ok(vec![ack])
             }
             Packet::Done{sequence,..}=>{
                 self.peer_sequence=sequence;
-                return Ok(vec![build_done_ack(self.next(),self.peer_sequence)]);
+                Ok(vec![build_done_ack(self.next(),self.peer_sequence)])
             }
-            Packet::Ack{..}|Packet::DoneAck{..}=>return Ok(Vec::new()),
-        };
+            Packet::Ack{..}|Packet::DoneAck{..}=>Ok(Vec::new()),
+        }
     }
     fn next(&mut self)->u16{let n=self.sequence;self.sequence=self.sequence.wrapping_add(1);n}
     pub fn complete(&self)->bool{
@@ -190,8 +190,8 @@ impl Sender{
         match parse(data)?{
             Packet::Ack{sequence,base,mask,..}=>{
                 self.peer_sequence=sequence;
-                for index in 0..base {self.acked.insert(index);}
-                for bit in 0..64 {if mask&(1u64<<bit)!=0{self.acked.insert(base+1+bit);}}
+                for index in 0..base.min(self.fragments.len() as u32) {self.acked.insert(index);}
+                for bit in 0..64 {let index=base+1+bit;if index<self.fragments.len() as u32 && mask&(1u64<<bit)!=0{self.acked.insert(index);}}
             }
             Packet::DoneAck{sequence,..}=>{self.peer_sequence=sequence;self.done_acked=true;}
             Packet::Control{sequence,..}|Packet::Data{sequence,..}|Packet::Done{sequence,..}=>self.peer_sequence=sequence,
