@@ -9,6 +9,7 @@ mod dauth;
 mod nex_auth;
 mod ldn_mitm;
 mod pia4;
+mod pia4_host;
 mod nex_secure;
 mod nncs;
 mod npln;
