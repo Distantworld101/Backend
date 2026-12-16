@@ -121,9 +121,9 @@ before this change stay under MIT OR Apache-2.0.
 
 ## Pokémon Sword (version 1.3.2)
 
-Rustendo includes an initial title profile selected with `NEX_GAME=pokemon-sword` (title ID
-`0100ABF008968000`). This selects metadata for the shared NEX services; it is not yet a
-claim of complete retail multiplayer compatibility. Sword-specific RMC/matchmaking payloads
-and end-to-end Link Trade behavior remain to be validated. See [docs/pokemon-sword.md](docs/pokemon-sword.md)
-for configuration and implementation status. The title-specific `NEX_ACCESS_KEY` must be
-provided as a protected runtime secret; it is not guessed or committed to source control.
+The Sword profile targets **local wireless via `ldn_mitm` and Pia v4**, not NEX. No
+`NEX_ACCESS_KEY`, NEX ticket-granting, or NEX PRUDP Lite handshake is required for this
+path. The existing NEX services remain available for other supported titles. Rustendo's
+Sword lobby policy is currently scaffolding only; an LDN discovery/association host and
+Sword Pia v4 message transport still need implementation and retail-client validation.
+See [docs/pokemon-sword.md](docs/pokemon-sword.md).
