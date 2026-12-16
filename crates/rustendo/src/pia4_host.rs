@@ -33,6 +33,7 @@ pub struct Pia4Host {
     host_constant:u64, host_variable:u32, service_variable:u32, local_network_id:u32,
     host_location:Vec<u8>, stations:BTreeMap<Ipv4Addr,Station>,
     reliable_rx:BTreeMap<(Ipv4Addr,u8,u32),crate::pia4_reliable::ReliableRx>,
+    mesh_rx:BTreeMap<(Ipv4Addr,u32),crate::pia4_reliable::ReliableRx>,
     reliable_tx:BTreeMap<(Ipv4Addr,u8,u32,u8),u16>,
     reliable_pending:BTreeMap<(Ipv4Addr,u8,u32,u8),BTreeMap<u16,PendingReliable>>,
     sync_rounds:BTreeMap<(Ipv4Addr,u32),crate::pokemon_sword_modes::SyncPingRound>,
@@ -132,7 +133,7 @@ impl Pia4Host {
         let local_network_id=random_u32();
         let host_location=station_location(host_ip,host_constant,host_variable,service_variable);
         Self {network_id,session_key,host_ip,host_mac,relay_mode,host_constant,host_variable,service_variable,
-            local_network_id,host_location,stations:BTreeMap::new(),reliable_rx:BTreeMap::new(),reliable_tx:BTreeMap::new(),reliable_pending:BTreeMap::new(),sync_rounds:BTreeMap::new(),sequence:1,mesh_counter:0,
+            local_network_id,host_location,stations:BTreeMap::new(),reliable_rx:BTreeMap::new(),mesh_rx:BTreeMap::new(),reliable_tx:BTreeMap::new(),reliable_pending:BTreeMap::new(),sync_rounds:BTreeMap::new(),sequence:1,mesh_counter:0,
             last_update:Instant::now()-Duration::from_secs(1),last_mesh:Instant::now()}
     }
 
@@ -151,6 +152,7 @@ impl Pia4Host {
     pub fn unseat(&mut self,ip:Ipv4Addr) {
         if self.stations.remove(&ip).is_some() {
             self.reliable_rx.retain(|(peer,_,_),_|*peer!=ip);
+            self.mesh_rx.retain(|(peer,_),_|*peer!=ip);
             self.reliable_tx.retain(|(peer,_,_,_),_|*peer!=ip);
             self.reliable_pending.retain(|(peer,_,_,_),_|*peer!=ip);
             self.sync_rounds.retain(|(peer,_),_|*peer!=ip);
@@ -369,6 +371,8 @@ impl Pia4Host {
         if !frame.is_application_data() || frame.sequence==0 { return Ok(()); }
         let addressed=message.destination==0 || message.destination&(1u64<<0)!=0;
         if !addressed { return Ok(()); }
+        let accepted=self.mesh_rx.entry((ip,message.port)).or_default().observe(&frame).is_some();
+        if !accepted { return Ok(()); }
         if frame.payload.len()>=4 {
             let ack_id=u32::from_be_bytes(frame.payload[frame.payload.len()-4..].try_into()?);
             let mut ack=vec![5,0,0,0];
