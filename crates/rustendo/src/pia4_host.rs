@@ -377,7 +377,7 @@ impl Pia4Host {
         Ok(())
     }
 
-    async fn handle_reliable(&mut self,socket:&UdpSocket,ip:Ipv4Addr,station_index:u8,
+    async fn handle_reliable(&mut self,socket:&UdpSocket,ip:Ipv4Addr,
                              station_constant:u64,message:&crate::pia4::Message)->anyhow::Result<()> {
         if !matches!(message.protocol,0x7c|0x80) { return Ok(()); }
         let frame=match crate::pia4_reliable::ReliableFrame::parse(&message.payload) {
@@ -385,12 +385,8 @@ impl Pia4Host {
             Err(error)=>{tracing::trace!(%ip,error=%error,"invalid Sword reliable frame");return Ok(());}
         };
         let key=(ip,message.protocol,message.port);
-        let addressed_to_host=if message.protocol==MESH_PROTOCOL && message.port==1 {
-            message.destination==0 || message.destination==1 || message.destination&(1u64<<0)!=0
-        } else {
-            message.destination==self.host_constant
-                || frame.destinations.iter().any(|id|*id==self.host_constant)
-        };
+        let addressed_to_host=message.destination==self.host_constant
+            || frame.destinations.iter().any(|id|*id==self.host_constant);
         if !addressed_to_host { return Ok(()); }
         if !frame.is_application_data() {
             self.acknowledge_reliable(key,&frame);
@@ -406,8 +402,7 @@ impl Pia4Host {
                 if message.protocol==0x80 {Some(station_constant)} else {None},
                 if message.protocol==0x80 {Some(0)} else {None},
             );
-            let ack_destination=if message.protocol==MESH_PROTOCOL {1u64<<station_index}
-                else if message.protocol==0x80 {0} else {station_constant};
+            let ack_destination=if message.protocol==0x80 {0} else {station_constant};
             if message.protocol==0x80 {
                 use std::io::Write;
                 let mut encoder=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());
@@ -454,7 +449,7 @@ impl Pia4Host {
                 }
                 STATION_PROTOCOL => self.handle_station(socket,src_ip,index,constant,&m.payload).await?,
                 0x7c | 0x80 => {
-                    self.handle_reliable(socket,src_ip,index,constant,&m).await?;
+                    self.handle_reliable(socket,src_ip,constant,&m).await?;
                     self.relay_message(socket,src_ip,&m).await?;
                 }
                 MESH_PROTOCOL if m.port==1 => {
