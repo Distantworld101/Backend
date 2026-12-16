@@ -122,8 +122,11 @@ impl Receiver{
         let packet=parse(data)?;
         match packet {
             Packet::Control{sequence,total,chunk_size,..}=>{
-                self.peer_sequence=sequence; self.total=Some(total); self.chunk_size=Some(chunk_size);
-                self.indexes.clear(); self.fragments.clear();
+                self.peer_sequence=sequence;
+                if self.total!=Some(total) || self.chunk_size!=Some(chunk_size) {
+                    self.indexes.clear(); self.fragments.clear();
+                }
+                self.total=Some(total); self.chunk_size=Some(chunk_size);
                 Ok(Vec::new())
             }
             Packet::Data{sequence,index,body,..}=>{
