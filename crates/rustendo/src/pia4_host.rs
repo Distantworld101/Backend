@@ -1,7 +1,7 @@
 //! Sword/Shield Pia v4 LDN station, local-session and mesh bootstrap.
 //! Reliable-window and game-specific protobuf handlers are deliberately separate follow-up work.
 use anyhow::{bail, Context};
-use std::{collections::{BTreeMap,VecDeque}, net::Ipv4Addr, time::{Duration, Instant}};
+use std::{collections::BTreeMap, net::Ipv4Addr, time::{Duration, Instant}};
 use tokio::net::UdpSocket;
 
 const STATION_PROTOCOL:u8=0x14;
@@ -410,6 +410,7 @@ impl Pia4Host {
                     let mut response=m.payload.clone();
                     response[0]=1;
                     self.send_message(socket,src_ip,RTT_PROTOCOL,m.port,constant,0x09,&response).await?;
+                    self.relay_message(socket,src_ip,&m).await?;
                 }
                 MESH_PROTOCOL if m.port==0 && m.payload.first()==Some(&JOIN_REQUEST) => {
                     let ack_id=last_ack_id(&m.payload);
