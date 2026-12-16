@@ -54,6 +54,12 @@ Do not advertise this as complete or retail-verified until two Sword 1.3.2 clien
 
 The shared NEX services remain separate and unchanged for other games.
 
+## How game traffic is handled
+
+The backend is an LDN/Pia coordinator and packet relay, not a running copy of Sword. It handles station setup, reliable delivery for its own sync responses, and the common sync-holder handshake. In relay mode, it forwards the consoles' Link Trade, Link Battle, Max Raid, and Dynamax Adventure application messages end-to-end; the consoles still execute their own game-mode state machines.
+
+A virtual host cannot invent a valid trainer profile, party snapshot, or PK8 offer. The default advertisement is intentionally minimal. A server that must act as the actual in-game trade/raid host still needs a captured valid profile/advertisement and the appropriate game data. Until those are supplied and the remaining application state machines are implemented, this should be treated as multiplayer transport groundwork, not a verified standalone trade/raid host.
+
 ## Protocol references
 
 The v4 reliable-window, broadcast-transfer, and Sword/Shield game-message layouts are cross-checked against the public [pokeldn Pia documentation](https://decryptu.github.io/pokeldn/pia.html), [Sword/Shield session notes](https://decryptu.github.io/pokeldn/swsh_session.html), [Link Trade protocol notes](https://decryptu.github.io/pokeldn/swsh_trade.html), and [Max Raid protocol notes](https://decryptu.github.io/pokeldn/swsh_raid.html). Those references are protocol research, not evidence that this backend has passed retail-client validation.
