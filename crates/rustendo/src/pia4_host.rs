@@ -358,9 +358,34 @@ impl Pia4Host {
         if empty { self.reliable_pending.remove(&key); }
     }
 
+    async fn handle_mesh_reliable(&mut self,socket:&UdpSocket,ip:Ipv4Addr,station_index:u8,
+                                  station_constant:u64,message:&crate::pia4::Message)->anyhow::Result<()> {
+        let frame=match crate::pia4_reliable::ReliableFrame::parse(&message.payload) {
+            Ok(frame)=>frame,
+            Err(error)=>{tracing::trace!(%ip,error=%error,"invalid Sword mesh reliable frame");return Ok(());}
+        };
+        if !frame.is_application_data() || frame.sequence==0 { return Ok(()); }
+        let addressed=message.destination==0 || message.destination&(1u64<<0)!=0;
+        if !addressed { return Ok(()); }
+        if frame.payload.len()>=4 {
+            let ack_id=u32::from_be_bytes(frame.payload[frame.payload.len()-4..].try_into()?);
+            let mut ack=vec![5,0,0,0];
+            ack.extend_from_slice(&ack_id.to_be_bytes());
+            self.send_message(socket,ip,STATION_PROTOCOL,0,station_constant,0x09,&ack).await?;
+        }
+        if frame.payload.first()==Some(&0x04) {
+            let reply=crate::pia4_reliable::build_data_frame(
+                frame.stream_id,1,1,&[],&[0x08,station_index],true,
+            )?;
+            self.send_message(socket,ip,MESH_PROTOCOL,1,1u64<<station_index,0x09,&reply).await?;
+            if let Some(station)=self.stations.get_mut(&ip) { station.joined=false; }
+        }
+        Ok(())
+    }
+
     async fn handle_reliable(&mut self,socket:&UdpSocket,ip:Ipv4Addr,station_index:u8,
                              station_constant:u64,message:&crate::pia4::Message)->anyhow::Result<()> {
-        if !(matches!(message.protocol,0x7c|0x80) || (message.protocol==MESH_PROTOCOL && message.port==1)) { return Ok(()); }
+        if !matches!(message.protocol,0x7c|0x80) { return Ok(()); }
         let frame=match crate::pia4_reliable::ReliableFrame::parse(&message.payload) {
             Ok(frame)=>frame,
             Err(error)=>{tracing::trace!(%ip,error=%error,"invalid Sword reliable frame");return Ok(());}
@@ -439,7 +464,7 @@ impl Pia4Host {
                     self.relay_message(socket,src_ip,&m).await?;
                 }
                 MESH_PROTOCOL if m.port==1 => {
-                    self.handle_reliable(socket,src_ip,index,constant,&m).await?;
+                    self.handle_mesh_reliable(socket,src_ip,index,constant,&m).await?;
                     self.relay_message(socket,src_ip,&m).await?;
                 },
                 RTT_PROTOCOL if m.payload.len()>=16 => {
