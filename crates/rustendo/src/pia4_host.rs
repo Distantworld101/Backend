@@ -141,7 +141,12 @@ impl Pia4Host {
         Ok(())
     }
     pub fn unseat(&mut self,ip:Ipv4Addr) {
-        if self.stations.remove(&ip).is_some() { self.sequence=self.sequence.wrapping_add(1); }
+        if self.stations.remove(&ip).is_some() {
+            self.reliable_rx.retain(|(peer,_,_,_),_|*peer!=ip);
+            self.reliable_tx.retain(|(peer,_,_,_),_|*peer!=ip);
+            self.reliable_pending.retain(|(peer,_,_,_),_|*peer!=ip);
+            self.sequence=self.sequence.wrapping_add(1);
+        }
     }
     fn station_addr(&self,ip:Ipv4Addr)->SocketAddr {
         self.stations.get(&ip).map(|station|station.remote)
