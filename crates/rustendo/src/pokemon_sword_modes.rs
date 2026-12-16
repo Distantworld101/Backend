@@ -29,17 +29,26 @@ pub fn sync_handshake_responses(protocol:u8,port:u32,payload:&[u8])->Vec<(u8,u32
     if payload.len()<6 { return Vec::new(); }
     let id=u32::from_le_bytes(payload[..4].try_into().unwrap());
     let body=&payload[4..];
-    match (protocol,port,id,body) {
-        (0x7c,0,SYNC_PING_MESSAGE_ID,[0x0a,0x00]) =>
-            vec![(0x7c,0,[&SYNC_PING_MESSAGE_ID.to_le_bytes()[..], &[0x12,0x00]].concat())],
-        (0x7c,0,SYNC_PING_MESSAGE_ID,[0x12,0x00]) =>
-            vec![(0x7c,0,[&SYNC_PING_MESSAGE_ID.to_le_bytes()[..], &[0x1a,0x00]].concat())],
-        (0x7c,0,BLOCK_MESSAGE_ID,[0x0a,0x00]) => vec![
-            (0x7c,0,[&BLOCK_MESSAGE_ID.to_le_bytes()[..], &[0x12,0x00]].concat()),
-            (0x80,0,[&BLOCK_MESSAGE_ID.to_le_bytes()[..], &[0x12,0x02,0x08,0x01]].concat()),
-        ],
-        _=>Vec::new(),
+    let make=|message_id:u32,body:&[u8]| {
+        let mut out=message_id.to_le_bytes().to_vec();
+        out.extend_from_slice(body);
+        out
+    };
+    if protocol==0x7c && port==0 && id==SYNC_PING_MESSAGE_ID {
+        if body==b"\x0a\x00" {
+            return vec![(0x7c,0,make(SYNC_PING_MESSAGE_ID,b"\x12\x00"))];
+        }
+        if body==b"\x12\x00" {
+            return vec![(0x7c,0,make(SYNC_PING_MESSAGE_ID,b"\x1a\x00"))];
+        }
     }
+    if protocol==0x7c && port==0 && id==BLOCK_MESSAGE_ID && body==b"\x0a\x00" {
+        return vec![
+            (0x7c,0,make(BLOCK_MESSAGE_ID,b"\x12\x00")),
+            (0x80,0,make(BLOCK_MESSAGE_ID,b"\x12\x02\x08\x01")),
+        ];
+    }
+    Vec::new()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
