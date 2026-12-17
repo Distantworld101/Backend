@@ -314,16 +314,15 @@ struct ServerState {
 }
 
 fn allocate_bridge_slot(state: &mut ServerState) -> Result<u8> {
-    let first = state.next_bridge_slot;
-    loop {
+    for _ in 0..254 {
         state.next_bridge_slot = state.next_bridge_slot.wrapping_add(1);
         if state.next_bridge_slot == 0 { state.next_bridge_slot = 1; }
         let candidate = state.next_bridge_slot;
         if !state.rooms.values().any(|room| room.bridge_slot == candidate) {
             return Ok(candidate);
         }
-        if state.next_bridge_slot == first { bail!("RyuLDN Sword bridge room address pool exhausted"); }
     }
+    bail!("RyuLDN Sword bridge room address pool exhausted")
 }
 
 struct Client {
