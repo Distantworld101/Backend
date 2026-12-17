@@ -128,18 +128,23 @@ impl Pia4Bridge {
         self.owner_internal_ip.octets()[2]
     }
 
-    pub(crate) fn remove_member(&mut self, id: u64) {
+    pub(crate) async fn remove_member(&mut self, id: u64) {
         if id == self.owner_id {
-            if let Some(endpoint) = self.endpoints.remove(&id) { endpoint.task.abort(); }
+            if let Some(endpoint) = self.endpoints.remove(&id) {
+                endpoint.task.abort();
+                let _ = endpoint.task.await;
+            }
             return;
         }
         if let Some(peer) = self.peers.remove(&id) {
             self.host.unseat(peer.internal_ip);
             let constant = constant_id(peer.mac);
-            let source_ips = self.source_ips.clone();
-            tokio::spawn(async move { source_ips.lock().await.remove(&constant); });
+            self.source_ips.lock().await.remove(&constant);
         }
-        if let Some(endpoint) = self.endpoints.remove(&id) { endpoint.task.abort(); }
+        if let Some(endpoint) = self.endpoints.remove(&id) {
+            endpoint.task.abort();
+            let _ = endpoint.task.await;
+        }
     }
 
     async fn ensure_endpoint(&mut self, id: u64, port: u16) -> Result<SocketAddr> {
@@ -152,7 +157,10 @@ impl Pia4Bridge {
                 return Ok(SocketAddr::V4(SocketAddrV4::new(ip, port)));
             }
         }
-        if let Some(old) = self.endpoints.remove(&id) { old.task.abort(); }
+        if let Some(old) = self.endpoints.remove(&id) {
+            old.task.abort();
+            let _ = old.task.await;
+        }
         let (internal_ip, virtual_ip, tx) = if id == self.owner_id {
             (self.owner_internal_ip, self.owner_virtual_ip, self.owner_tx.clone())
         } else {
