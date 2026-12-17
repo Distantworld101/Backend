@@ -439,7 +439,8 @@ async fn create_room(
     let local_comm_id = u64::from_le_bytes(info[0..8].try_into()?);
     let is_sword = local_comm_id == crate::pokemon_sword_modes::LOCAL_COMMUNICATION_ID;
     let bridge_slot = if is_sword {
-        allocate_bridge_slot(&mut state.lock().await)?
+        let mut guard = state.lock().await;
+        allocate_bridge_slot(&mut guard)?
     } else { 0 };
     let advertise = &payload[advertise_at..];
     let pia_bridge = if is_sword {
@@ -709,7 +710,7 @@ async fn handle_packet(
                 let node_id = u32::from_le_bytes(packet.payload[0..4].try_into()?) as usize;
                 let mut state = state.lock().await;
                 if let Some(room) = state.rooms.get_mut(&session) {
-                    if room.owner != client.id {
+                    if room.owner != client.id || node_id == 0 {
                         send_network_error(tx, ERR_CONNECT_REJECTED);
                     } else if let Some((member_id, member)) = room.members.iter()
                         .find(|(_, member)| member.node_id == node_id)
