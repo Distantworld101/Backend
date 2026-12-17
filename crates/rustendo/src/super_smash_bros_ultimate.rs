@@ -21,7 +21,15 @@ pub fn response(
     protocol: u16,
     method: u32,
 ) -> Option<std::result::Result<Vec<u8>, Option<u32>>> {
-    if !enabled() {
+    response_for(enabled(), protocol, method)
+}
+
+fn response_for(
+    enabled: bool,
+    protocol: u16,
+    method: u32,
+) -> Option<std::result::Result<Vec<u8>, Option<u32>>> {
+    if !enabled {
         return None;
     }
 
@@ -51,29 +59,18 @@ mod tests {
     #[test]
     fn identifies_ssbu_init_protocols() {
         assert_eq!(
-            response_for_test(DATASTORE_PROTOCOL, 1),
+            response_for(true, DATASTORE_PROTOCOL, 1),
             Some(Ok(vec![0, 0, 0, 0]))
         );
         assert_eq!(
-            response_for_test(UTILITY_PROTOCOL, 7),
+            response_for(true, UTILITY_PROTOCOL, 7),
             Some(Ok(vec![0, 0, 0, 0]))
         );
         assert_eq!(
-            response_for_test(DATASTORE_PROTOCOL, 8),
+            response_for(true, DATASTORE_PROTOCOL, 8),
             Some(Err(Some(0x8069_0004)))
         );
-        assert_eq!(response_for_test(11, 1), None);
-    }
-
-    // Keep protocol response assertions independent of process environment.
-    fn response_for_test(
-        protocol: u16,
-        method: u32,
-    ) -> Option<std::result::Result<Vec<u8>, Option<u32>>> {
-        match protocol {
-            DATASTORE_PROTOCOL if method == 8 => Some(Err(Some(0x8069_0004))),
-            DATASTORE_PROTOCOL | UTILITY_PROTOCOL => Some(Ok(0u32.to_le_bytes().to_vec())),
-            _ => None,
-        }
+        assert_eq!(response_for(true, 11, 1), None);
+        assert_eq!(response_for(false, DATASTORE_PROTOCOL, 1), None);
     }
 }
