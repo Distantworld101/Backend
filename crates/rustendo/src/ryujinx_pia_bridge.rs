@@ -169,11 +169,11 @@ impl Pia4Bridge {
                 let source = crate::pia4::decrypt(packet, &key, network_id, host_mac)
                     .ok().and_then(|plain| crate::pia4::parse_messages(&plain).ok())
                     .and_then(|messages| messages.first().map(|message| (message.source, message.port as u16)));
-                let (source_constant, source_port) = source.unwrap_or((host_constant, PIA_PORT));
+                let (source_constant, _message_port) = source.unwrap_or((host_constant, PIA_PORT));
                 let source_ip = source_ips.lock().await.get(&source_constant).copied()
                     .unwrap_or_else(|| ip_value(Ipv4Addr::new(10, 114, 0, 1)));
                 let mut payload = Vec::with_capacity(20 + count);
-                payload.extend_from_slice(&proxy_info(source_ip, source_port, ip_value(virtual_ip), port));
+                payload.extend_from_slice(&proxy_info(source_ip, PIA_PORT, ip_value(virtual_ip), port));
                 payload.extend_from_slice(&(count as u32).to_le_bytes());
                 payload.extend_from_slice(packet);
                 if let Ok(frame) = crate::ryujinx_ldn::encode(PROXY_DATA, &payload) {
