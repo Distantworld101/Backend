@@ -96,11 +96,16 @@ impl Pia4Bridge {
         let mut source_ips = HashMap::new();
         source_ips.insert(host_constant, ip_value(owner_virtual_ip));
         let socket = UdpSocket::bind(("127.0.0.1", 0)).await.context("bind RyuLDN Pia bridge UDP socket")?;
-        Ok(Self {
+        let mut bridge = Self {
             owner_id, owner_virtual_ip, owner_internal_ip, owner_mac, owner_tx,
             peers: HashMap::new(), endpoints: HashMap::new(),
             source_ips: Arc::new(Mutex::new(source_ips)), host, socket, key, network_id, host_constant,
-        })
+        };
+        // The room owner is the Pia host identity. Open its virtual endpoint immediately so
+        // guests can send the first application datagram without waiting for owner traffic.
+        let owner_remote = bridge.ensure_endpoint(owner_id, PIA_PORT).await?;
+        bridge.host.set_host_remote(owner_remote);
+        Ok(bridge)
     }
 
     pub(crate) async fn add_member(
