@@ -227,9 +227,10 @@ fn make_network_info(
     info[NETWORK_ID_SESSION..NETWORK_ID_SESSION + 16].copy_from_slice(&session_id);
     info[COMMON_MAC..COMMON_MAC + 6].copy_from_slice(mac);
 
-    let ssid = format!("Rustendo-{}", session_id[..4].iter().map(|b| format!("{b:02x}")).collect::<String>());
+    // The RyuLDN reference server uses this fixed SSID for its virtual access points.
+    let ssid = b"12345678123456781234567812345678";
     info[COMMON_SSID] = ssid.len() as u8;
-    info[COMMON_SSID + 1..COMMON_SSID + 1 + ssid.len()].copy_from_slice(ssid.as_bytes());
+    info[COMMON_SSID + 1..COMMON_SSID + 1 + ssid.len()].copy_from_slice(ssid);
     info[COMMON_CHANNEL..COMMON_CHANNEL + 2].copy_from_slice(&channel.to_le_bytes());
     info[0x4a] = 3;
     info[COMMON_NETWORK_TYPE] = 2;
