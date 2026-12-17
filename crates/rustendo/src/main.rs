@@ -13,6 +13,7 @@ mod npln;
 mod presence;
 mod pokemon_sword;
 mod pokemon_sword_modes;
+mod super_smash_bros_ultimate;
 mod ldn_mitm;
 mod pia4;
 mod pia4_host;
