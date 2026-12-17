@@ -50,6 +50,13 @@ game's auth and secure hostnames reach the corresponding listeners.
 
 Use the same `NEX_ACCESS_KEY`, `NEX_SECURE_KEY`, `NEX_GAME`, and compatible
 transport settings on both processes. Do not reuse the example placeholders.
+For SSBU, the secure URL scheme is significant: it must begin with `prudps:/`.
+Rustendo's auth service now rejects an SSBU configuration that advertises
+`prudp:/`, because that causes the client to omit its Kerberos ticket from the
+secure CONNECT request. The auth PRUDP Lite endpoint advertises supported
+functions value 5; the secure endpoint advertises 0, matching the observed
+SSBU setup. These values are intentionally separate.
+
 The SSBU access key and the correct retail hostname mapping must be verified
 against a legitimate client capture before public deployment.
 
