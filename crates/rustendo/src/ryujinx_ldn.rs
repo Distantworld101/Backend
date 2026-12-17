@@ -846,6 +846,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn proxy_info_roundtrips_all_endpoint_fields() {
+        let info = ProxyInfo { source_ip: 0x0a72_0002, source_port: 12345,
+            dest_ip: 0x0a72_0001, dest_port: 54321, protocol: 17 };
+        let mut bytes = [0u8; 16];
+        info.write(&mut bytes);
+        assert_eq!(ProxyInfo::parse(&bytes).unwrap(), info);
+    }
+
+    #[test]
+    fn proxy_config_advertises_virtual_ip_and_subnet_in_wire_order() {
+        assert_eq!(proxy_config(0), [1, 0, 114, 10, 0, 0, 255, 255]);
+        assert_eq!(proxy_config(1), [2, 0, 114, 10, 0, 0, 255, 255]);
+    }
+
+    #[test]
     fn header_matches_rldn_wire_layout() {
         let bytes = encode(SCAN, &[1, 2, 3]).unwrap();
         assert_eq!(&bytes[..4], b"RLDN");
