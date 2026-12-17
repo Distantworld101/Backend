@@ -81,7 +81,7 @@ fn hex_id(id: &[u8;16]) -> String { id.iter().map(|b| format!("{b:02x}")).collec
 
 fn make_node(ip: Ipv4Addr, mac: [u8;6], node: usize, name: &[u8], version: u16) -> [u8; NODE_SIZE] {
     let mut out = [0u8; NODE_SIZE];
-    out[..4].copy_from_slice(&u32::from(ip).to_be_bytes());
+    out[..4].copy_from_slice(&u32::from(ip).to_le_bytes());
     out[4..10].copy_from_slice(&mac);
     out[10] = node as u8; out[11] = 1;
     let n = name.len().min(33);
@@ -97,6 +97,27 @@ fn refresh_count(info: &mut [u8]) {
     info[0x67] = count;
 }
 fn room_snapshot(info: &[u8]) -> Vec<u8> { info.to_vec() }
+
+fn leave_room(state: &mut State, sid: [u8;16], peer_id: u64, node: usize) {
+    if node == 0 {
+        if let Some(room) = state.rooms.remove(&sid) {
+            for peer in room.players.values() { error(&peer.tx, ERR_NOT_FOUND); }
+        }
+        return;
+    }
+    let mut remove = false;
+    if let Some(room) = state.rooms.get_mut(&sid) {
+        room.players.remove(&peer_id);
+        let at = NODE_BASE + node*NODE_SIZE;
+        room.info[at+11] = 0;
+        room.info[at+4..at+10].fill(0);
+        refresh_count(&mut room.info);
+        let info = room.info.clone();
+        for peer in room.players.values() { send(&peer.tx, SYNC_NETWORK, &info); }
+        remove = room.players.is_empty();
+    }
+    if remove { state.rooms.remove(&sid); }
+}
 
 async fn client(mut socket: TcpStream, peer_addr: SocketAddr, state: Arc<Mutex<State>>) -> anyhow::Result<()> {
     let (mut reader, mut writer) = socket.into_split();
@@ -209,17 +230,7 @@ async fn client(mut socket: TcpStream, peer_addr: SocketAddr, state: Arc<Mutex<S
                     }
                     DISCONNECT => {
                         if let Some(sid) = my_room.take() {
-                            let mut s = state.lock().await;
-                            if let Some(room) = s.rooms.get_mut(&sid) {
-                                room.players.remove(&peer_id);
-                                let at = NODE_BASE + my_node*NODE_SIZE;
-                                room.info[at+11] = 0;
-                                room.info[at+4..at+10].fill(0);
-                                refresh_count(&mut room.info);
-                                let info = room.info.clone();
-                                for p in room.players.values() { send(&p.tx, SYNC_NETWORK, &info); }
-                                if room.players.is_empty() { s.rooms.remove(&sid); }
-                            }
+                            leave_room(&mut state.lock().await, sid, peer_id, my_node);
                         }
                     }
                     PING => { if data.len() >= 2 { send(&tx, PING, &data[..2]); } }
@@ -236,17 +247,7 @@ async fn client(mut socket: TcpStream, peer_addr: SocketAddr, state: Arc<Mutex<S
     }
 
     if let Some(sid) = my_room {
-        let mut s = state.lock().await;
-        if let Some(room) = s.rooms.get_mut(&sid) {
-            room.players.remove(&peer_id);
-            let at = NODE_BASE + my_node*NODE_SIZE;
-            room.info[at+11] = 0;
-            room.info[at+4..at+10].fill(0);
-            refresh_count(&mut room.info);
-            let info = room.info.clone();
-            for p in room.players.values() { send(&p.tx, SYNC_NETWORK, &info); }
-            if room.players.is_empty() { s.rooms.remove(&sid); }
-        }
+        leave_room(&mut state.lock().await, sid, peer_id, my_node);
     }
     Ok(())
 }
