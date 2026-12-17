@@ -194,7 +194,7 @@ impl Pia4Bridge {
         source_port: u16,
         datagram: &[u8],
     ) -> Result<bool> {
-        if protocol != UDP_PROTOCOL || datagram.len() < crate::pia4::HEADER_SIZE
+        if protocol != UDP_PROTOCOL || source_port == 0 || datagram.len() < crate::pia4::HEADER_SIZE
             || datagram[..4] != crate::pia4::MAGIC { return Ok(false); }
         let mac = if id == self.owner_id { self.owner_mac } else {
             let Some(peer) = self.peers.get(&id) else { return Ok(false); };
