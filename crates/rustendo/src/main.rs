@@ -14,6 +14,7 @@ mod presence;
 mod pokemon_sword;
 mod pokemon_sword_modes;
 mod ldn_mitm;
+mod ryujinx_ldn;
 mod pia4;
 mod pia4_host;
 mod pia4_reliable;
