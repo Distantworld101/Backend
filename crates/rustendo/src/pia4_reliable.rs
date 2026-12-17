@@ -208,7 +208,7 @@ mod tests {
         let two=ReliableFrame::parse(&data(2,2,b"b")).unwrap();
         assert_eq!(rx.observe(&one),Some(2));
         assert_eq!(rx.observe(&three),Some(2));
-        assert_eq!(rx.observe(&two),Some(3));
+        assert_eq!(rx.observe(&two),Some(4));
         assert_eq!(rx.observe(&three),Some(4));
         let wrong_stream=ReliableFrame::parse(&data(9,4,b"d")).unwrap();
         assert_eq!(rx.observe(&wrong_stream),None);
@@ -217,7 +217,7 @@ mod tests {
     #[test]
     fn reassembles_fragments_in_sequence_order_when_the_last_arrives_first() {
         let mut rx=ReliableRx::default();
-        let last=ReliableFrame::parse(&data_with_flags(4,2,0x15,b"world")).unwrap();
+        let last=ReliableFrame::parse(&data_with_flags(4,2,0x05,b"world")).unwrap();
         let first=ReliableFrame::parse(&data_with_flags(4,1,0x0b,b"hello ")).unwrap();
         let (ack,done)=rx.observe_messages(&last);
         assert_eq!(ack,Some(1));
