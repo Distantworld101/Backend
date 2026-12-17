@@ -153,7 +153,18 @@ pub(crate) fn secure_key() -> anyhow::Result<String> {
 }
 
 /// Verifies id_tokens with the same key the account service signs them with.
+/// SSBU requires the secure station URL to use the secure PRUDP scheme. With
+/// `prudp:/`, the client can complete the transport handshake but omits its
+/// Kerberos ticket from CONNECT, so Pia never obtains an authenticated session.
+fn validate_secure_url(game: &str, secure_url: &str) -> anyhow::Result<()> {
+    if matches!(game, "ssbu" | "super-smash-bros-ultimate") && !secure_url.starts_with("prudps:/") {
+        bail!("Super Smash Bros. Ultimate requires NEX_SECURE_URL to start with prudps:/ (not prudp:/)");
+    }
+    Ok(())
+}
+
 pub(crate) fn auth_server(keys: &Keys, secure_key: Vec<u8>, secure_url: String) -> anyhow::Result<AuthServer> {
+    validate_secure_url(&env("NEX_GAME", ""), &secure_url)?;
     Ok(AuthServer {
         jwks: serde_json::from_value(keys.jwks.clone())?,
         secure_key,
@@ -176,6 +187,13 @@ pub(crate) mod tests {
     };
 
     const ACCESS_KEY: &[u8] = b"6f599f81";
+
+    #[test]
+    fn ssbu_requires_secure_prudp_station_url() {
+        assert!(validate_secure_url("ssbu", "prudps:/address=127.0.0.1;port=60001").is_ok());
+        assert!(validate_secure_url("super-smash-bros-ultimate", "prudp:/address=127.0.0.1;port=60001").is_err());
+        assert!(validate_secure_url("acnh", "prudp:/address=127.0.0.1;port=60001").is_ok());
+    }
 
     /// ValidateAndRequestTicketWithParam carrying `token` in an AuthenticationInfo holder.
     pub(crate) fn ticket_request(call_id: u32, token: &str) -> Vec<u8> {
