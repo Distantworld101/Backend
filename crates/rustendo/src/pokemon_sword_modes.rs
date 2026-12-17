@@ -281,11 +281,11 @@ impl SwordLobby {
         if requester_id != self.host_id {
             return Err(LobbyError::NotHost);
         }
+        if self.phase == LobbyPhase::Completed || self.adventure_stage >= 4 {
+            return Err(LobbyError::AlreadyFinished);
+        }
         if self.phase != LobbyPhase::InProgress {
             return Err(LobbyError::NotRecruiting);
-        }
-        if self.adventure_stage >= 4 {
-            return Err(LobbyError::AlreadyFinished);
         }
         self.adventure_stage += 1;
         if self.adventure_stage == 4 {
