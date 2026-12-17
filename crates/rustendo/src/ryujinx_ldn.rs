@@ -6,7 +6,7 @@
 
 use anyhow::{bail, Context, Result};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::{Ipv4Addr, SocketAddr},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -258,6 +258,51 @@ struct Room {
     owner: u64,
     passphrase: String,
     members: BTreeMap<u64, Member>,
+    proxy_connections: BTreeSet<ProxyInfo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ProxyInfo {
+    source_ip: u32,
+    source_port: u16,
+    dest_ip: u32,
+    dest_port: u16,
+    protocol: u32,
+}
+
+impl ProxyInfo {
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() < 16 { bail!("short RyuLDN ProxyInfo"); }
+        Ok(Self {
+            source_ip: u32::from_le_bytes(bytes[0..4].try_into()?),
+            source_port: u16::from_le_bytes(bytes[4..6].try_into()?),
+            dest_ip: u32::from_le_bytes(bytes[6..10].try_into()?),
+            dest_port: u16::from_le_bytes(bytes[10..12].try_into()?),
+            protocol: u32::from_le_bytes(bytes[12..16].try_into()?),
+        })
+    }
+    fn write(self, bytes: &mut [u8]) {
+        bytes[0..4].copy_from_slice(&self.source_ip.to_le_bytes());
+        bytes[4..6].copy_from_slice(&self.source_port.to_le_bytes());
+        bytes[6..10].copy_from_slice(&self.dest_ip.to_le_bytes());
+        bytes[10..12].copy_from_slice(&self.dest_port.to_le_bytes());
+        bytes[12..16].copy_from_slice(&self.protocol.to_le_bytes());
+    }
+}
+
+fn ip_value(ip: Ipv4Addr) -> u32 { u32::from_be_bytes(ip.octets()) }
+fn proxy_config(node_id: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8);
+    out.extend_from_slice(&ip_value(node_ip(node_id)).to_le_bytes());
+    out.extend_from_slice(&0xffff_0000u32.to_le_bytes());
+    out
+}
+
+fn proxy_disconnect_payload(info: ProxyInfo, reason: i32) -> Vec<u8> {
+    let mut out = vec![0u8; 20];
+    info.write(&mut out[..16]);
+    out[16..20].copy_from_slice(&reason.to_le_bytes());
+    out
 }
 
 #[derive(Default)]
@@ -301,6 +346,18 @@ async fn leave_room(client: &mut Client, state: &Arc<Mutex<ServerState>>) {
     let Some(session) = client.room.take() else { return; };
     let mut state = state.lock().await;
     let Some(room) = state.rooms.get_mut(&session) else { return; };
+    let leaving = room.members.get(&client.id).map(|m| ip_value(node_ip(m.node_id)));
+    if let Some(leaving_ip) = leaving {
+        let affected: Vec<ProxyInfo> = room.proxy_connections.iter().copied()
+            .filter(|link| link.source_ip == leaving_ip || link.dest_ip == leaving_ip).collect();
+        for link in &affected {
+            let peer_ip = if link.source_ip == leaving_ip { link.dest_ip } else { link.source_ip };
+            if let Some(peer) = room.members.values().find(|m| ip_value(node_ip(m.node_id)) == peer_ip) {
+                send_to(peer, PROXY_DISCONNECT, &proxy_disconnect_payload(*link, 0));
+            }
+            room.proxy_connections.remove(link);
+        }
+    }
 
     if room.owner == client.id {
         let room = state.rooms.remove(&session).expect("room existed");
@@ -354,9 +411,10 @@ async fn create_room(
     };
     let mut members = BTreeMap::new();
     members.insert(client.id, Member { tx: tx.clone(), node_id: 0 });
-    let room = Room { info: info.clone(), owner: client.id, passphrase: client.passphrase.clone(), members };
+    let room = Room { info: info.clone(), owner: client.id, passphrase: client.passphrase.clone(), members, proxy_connections: BTreeSet::new() };
     state.lock().await.rooms.insert(session, room);
     client.room = Some(session);
+    send_to(&Member { tx: tx.clone(), node_id: 0 }, PROXY_CONFIG, &proxy_config(0));
     send_to(&Member { tx: tx.clone(), node_id: 0 }, CONNECTED, &info);
     tracing::info!(client_id=client.id, session=%session.iter().map(|b|format!("{b:02x}")).collect::<String>(), "RyuLDN room created");
     Ok(())
@@ -461,11 +519,64 @@ async fn connect_room(
 
     let info = room.info.clone();
     let peers: Vec<Member> = room.members.values().cloned().collect();
+    send_to(room.members.get(&client.id).expect("inserted member"), PROXY_CONFIG, &proxy_config(index));
     send_to(room.members.get(&client.id).expect("inserted member"), CONNECTED, &info);
     for peer in peers {
         send_to(&peer, SYNC_NETWORK, &info);
     }
     tracing::info!(client_id=client.id,node_id=index,"RyuLDN client joined room");
+    Ok(())
+}
+
+async fn route_proxy_packet(
+    client: &Client,
+    packet_type: u8,
+    payload: &[u8],
+    state: &Arc<Mutex<ServerState>>,
+) -> Result<()> {
+    let Some(session) = client.room else { return Ok(()); };
+    let header_size = if packet_type == PROXY_DATA { 20 } else if packet_type == PROXY_DISCONNECT { 20 } else { 16 };
+    if payload.len() < header_size { bail!("short RyuLDN proxy packet"); }
+    let mut info = ProxyInfo::parse(payload)?;
+    if !matches!(info.protocol, 6 | 17) { bail!("unsupported RyuLDN proxy protocol {}", info.protocol); }
+    if packet_type == PROXY_DATA {
+        let data_len = u32::from_le_bytes(payload[16..20].try_into()?) as usize;
+        if data_len != payload.len() - 20 { bail!("RyuLDN ProxyData length mismatch"); }
+    } else if packet_type == PROXY_DISCONNECT && payload.len() != 20 {
+        bail!("invalid RyuLDN ProxyDisconnect length");
+    } else if packet_type != PROXY_DATA && payload.len() != 16 && packet_type != PROXY_DISCONNECT {
+        bail!("invalid RyuLDN proxy control packet length");
+    }
+
+    let mut state = state.lock().await;
+    let Some(room) = state.rooms.get_mut(&session) else { return Ok(()); };
+    let Some(sender) = room.members.get(&client.id) else { return Ok(()); };
+    let sender_ip = ip_value(node_ip(sender.node_id));
+    if info.source_ip == 0 { info.source_ip = sender_ip; }
+    if info.source_ip != sender_ip { bail!("RyuLDN proxy source IP does not belong to sender"); }
+
+    let broadcast = info.dest_ip == 0xffff_ffff || info.dest_ip == 0x0a72_ffff || info.dest_ip == 0xc0a8_00ff;
+    let targets: Vec<Member> = if broadcast {
+        room.members.iter().filter(|(id, _)| **id != client.id).map(|(_, member)| member.clone()).collect()
+    } else {
+        room.members.values().filter(|member| ip_value(node_ip(member.node_id)) == info.dest_ip)
+            .cloned().collect()
+    };
+    if targets.is_empty() { return Ok(()); }
+
+    let mut forwarded = payload.to_vec();
+    info.write(&mut forwarded[..16]);
+    match packet_type {
+        PROXY_CONNECT => { room.proxy_connections.insert(info); }
+        PROXY_DISCONNECT => {
+            room.proxy_connections.remove(&info);
+            let reverse = ProxyInfo { source_ip: info.dest_ip, source_port: info.dest_port,
+                dest_ip: info.source_ip, dest_port: info.source_port, protocol: info.protocol };
+            room.proxy_connections.remove(&reverse);
+        }
+        _ => {}
+    }
+    for target in targets { send_to(&target, packet_type, &forwarded); }
     Ok(())
 }
 
@@ -567,6 +678,11 @@ async fn handle_packet(
             }
         }
         REJECT_REPLY => {}
+        PROXY_CONNECT | PROXY_CONNECT_REPLY | PROXY_DATA | PROXY_DISCONNECT => {
+            if let Err(error) = route_proxy_packet(client, packet.packet_type, &packet.payload, state).await {
+                tracing::debug!(client_id=client.id,packet_type=packet.packet_type,error=%error,"rejected RyuLDN proxy packet");
+            }
+        }
         DISCONNECT => leave_room(client, state).await,
         PING => {
             if packet.payload.len() != 2 {
