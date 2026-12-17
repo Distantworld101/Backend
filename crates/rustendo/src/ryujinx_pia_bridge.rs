@@ -103,7 +103,7 @@ impl Pia4Bridge {
         })
     }
 
-    pub(crate) fn add_member(
+    pub(crate) async fn add_member(
         &mut self,
         id: u64,
         node_id: usize,
@@ -115,10 +115,7 @@ impl Pia4Bridge {
         let internal_ip = internal_ip(self.slot(), node_id)?;
         self.host.seat(internal_ip, virtual_ip, mac, node_id as u8)?;
         self.peers.insert(id, Peer { virtual_ip, internal_ip, mac, tx });
-        let source_ips = self.source_ips.clone();
-        let constant = constant_id(mac);
-        let value = ip_value(virtual_ip);
-        tokio::spawn(async move { source_ips.lock().await.insert(constant, value); });
+        self.source_ips.lock().await.insert(constant_id(mac), ip_value(virtual_ip));
         Ok(())
     }
 
@@ -217,5 +214,11 @@ impl Pia4Bridge {
 
     pub(crate) async fn tick(&mut self) -> Result<()> {
         self.host.tick(&self.socket).await
+    }
+}
+
+impl Drop for Pia4Bridge {
+    fn drop(&mut self) {
+        for (_, endpoint) in self.endpoints.drain() { endpoint.task.abort(); }
     }
 }
