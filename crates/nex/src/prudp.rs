@@ -33,6 +33,8 @@ pub enum PacketType {
     Data = 2,
     Disconnect = 3,
     Ping = 4,
+    /// Pia 5.19 keepalive used by Super Smash Bros. Ultimate.
+    PiaKeepalive = 8,
 }
 
 impl TryFrom<u16> for PacketType {
