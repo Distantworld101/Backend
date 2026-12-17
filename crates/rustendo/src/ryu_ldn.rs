@@ -20,6 +20,8 @@ const SCAN_REPLY_END: u8 = 12;
 const CONNECT: u8 = 13;
 const CONNECTED: u8 = 16;
 const DISCONNECT: u8 = 17;
+const SET_ACCEPT_POLICY: u8 = 22;
+const SET_ADVERTISE_DATA: u8 = 23;
 const PING: u8 = 254;
 const NETWORK_ERROR: u8 = 255;
 const ERR_TOO_MANY: i32 = 2;
@@ -191,13 +193,18 @@ async fn client(mut socket: TcpStream, peer_addr: SocketAddr, state: Arc<Mutex<S
                         send(&tx, CONNECTED, &info);
                     }
                     SCAN => {
+                        if data.len() < 0x60 { error(&tx, ERR_UNKNOWN); continue; }
+                        let wanted_comm = u64::from_le_bytes(data[0..8].try_into()?);
+                        let wanted_scene = u16::from_le_bytes([data[10], data[11]]);
                         let rooms = state.lock().await;
                         for room in rooms.rooms.values() {
-                            if room.info.len() == NETWORK_INFO {
-                                let pass_required = !room.passphrase.is_empty();
-                                if !pass_required || room.passphrase == passphrase {
-                                    send(&tx, SCAN_REPLY, &room_snapshot(&room.info));
-                                }
+                            let comm = u64::from_le_bytes(room.info[0..8].try_into()?);
+                            let scene = u16::from_le_bytes([room.info[10], room.info[11]]);
+                            let matches = (wanted_comm == 0 || wanted_comm == comm)
+                                && (wanted_scene == 0 || wanted_scene == scene);
+                            let pass_required = !room.passphrase.is_empty();
+                            if matches && (!pass_required || room.passphrase == passphrase) {
+                                send(&tx, SCAN_REPLY, &room_snapshot(&room.info));
                             }
                         }
                         send(&tx, SCAN_REPLY_END, &[]);
@@ -227,6 +234,30 @@ async fn client(mut socket: TcpStream, peer_addr: SocketAddr, state: Arc<Mutex<S
                                 my_room = Some(sid); my_node = index; my_mac = mac;
                             } else { error(&tx, ERR_TOO_MANY); }
                         } else { error(&tx, ERR_NOT_FOUND); }
+                    }
+                    SET_ACCEPT_POLICY => {
+                        if data.is_empty() { error(&tx, ERR_UNKNOWN); continue; }
+                        if let Some(sid) = my_room {
+                            let mut s = state.lock().await;
+                            if let Some(room) = s.rooms.get_mut(&sid) {
+                                room.info[0x62] = data[0];
+                                let info = room.info.clone();
+                                for p in room.players.values() { send(&p.tx, SYNC_NETWORK, &info); }
+                            }
+                        }
+                    }
+                    SET_ADVERTISE_DATA => {
+                        if data.len() > 384 { error(&tx, ERR_UNKNOWN); continue; }
+                        if let Some(sid) = my_room {
+                            let mut s = state.lock().await;
+                            if let Some(room) = s.rooms.get_mut(&sid) {
+                                room.info[0x26a..0x26c].copy_from_slice(&(data.len() as u16).to_le_bytes());
+                                room.info[0x26c..0x26c+384].fill(0);
+                                room.info[0x26c..0x26c+data.len()].copy_from_slice(&data);
+                                let info = room.info.clone();
+                                for p in room.players.values() { send(&p.tx, SYNC_NETWORK, &info); }
+                            }
+                        }
                     }
                     DISCONNECT => {
                         if let Some(sid) = my_room.take() {
