@@ -111,7 +111,7 @@ async fn client(mut socket: TcpStream, peer_addr: SocketAddr, state: Arc<Mutex<S
     loop {
         tokio::select! {
             incoming = read_packet(&mut socket) => {
-                let (kind, data) = incoming?;
+                let (kind, data) = match incoming { Ok(packet) => packet, Err(_) => break };
                 match kind {
                     INITIALIZE => {
                         if data.len() < 22 { bail!("short RyuLDN Initialize"); }
@@ -138,7 +138,7 @@ async fn client(mut socket: TcpStream, peer_addr: SocketAddr, state: Arc<Mutex<S
                         let mut sid = [0u8;16];
                         sid.copy_from_slice(&new_id(crate::util::random_u64(), peer_id));
                         let scene = u16::from_le_bytes([data[0x7e], data[0x7f]]);
-                        let comm_id = u64::from_le_bytes(data[0x44..0x4c].try_into()?);
+                        let comm_id = u64::from_le_bytes(data[0x74..0x7c].try_into()?);
                         let channel = u16::from_le_bytes([data[0x84], data[0x85]]);
                         let max_nodes = (data[0x86] as usize).clamp(2,8);
                         let version = u16::from_le_bytes([data[0x88], data[0x89]]);
