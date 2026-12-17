@@ -381,7 +381,7 @@ impl Connection {
                     self.user_pid = a.user_pid;
                 }
             }
-            PacketType::Ping if p.flags & flags::NEED_ACK != 0 => self.ack_with(&p, Options::default(), Vec::new()),
+            PacketType::Ping | PacketType::PiaKeepalive if p.flags & flags::NEED_ACK != 0 => self.ack_with(&p, Options::default(), Vec::new()),
             PacketType::Disconnect if self.state != State::Listening => {
                 // shortcut: one ACK; retail servers are said to send it several times.
                 self.ack_with(&p, Options::default(), Vec::new());
