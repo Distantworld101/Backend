@@ -26,6 +26,9 @@ impl ReliableFrame {
         let lowest_pending=u16::from_be_bytes(data[6..8].try_into()?);
         let count=data[8] as usize;
         if count>=0x20 { bail!("Pia reliable destination count exceeds v4 limit"); }
+        // Sequence zero is reserved/invalid for both data and ACK frames. ACKs use
+        // u16::MAX, while application data begins at sequence one.
+        if sequence==0 { bail!("invalid zero Pia reliable sequence"); }
         let header=HEADER_SIZE.checked_add(count*8).context("reliable header overflow")?;
         if header+size!=data.len() { bail!("Pia reliable payload length mismatch"); }
         if size>MAX_PAYLOAD.saturating_sub(count*8) { bail!("Pia reliable payload exceeds v4 limit"); }
@@ -76,6 +79,7 @@ impl ReliableRx {
 
 pub fn build_data_frame(stream_id:u8,sequence:u16,lowest_pending:u16,
                        destinations:&[u64],payload:&[u8],initial:bool)->anyhow::Result<Vec<u8>> {
+    if sequence==0 || sequence==u16::MAX { bail!("invalid Pia reliable data sequence"); }
     if destinations.len()>=0x20 { bail!("too many Pia reliable destinations"); }
     if payload.len()>MAX_PAYLOAD.saturating_sub(destinations.len()*8) || payload.len()>u16::MAX as usize {
         bail!("Pia reliable payload too large");
@@ -97,8 +101,6 @@ pub fn build_ack_frame(stream_id:u8,next_sequence:u16,destination:Option<u64>,
     let mut ack=vec![0u8;ACK_SIZE];
     let entry=[stream_id];
     let slots=match station_index {
-        // BroadcastReliableProtocol has max_total=8: all eight station slots carry the
-        // same stream acknowledgement; the remaining 24 slots stay zero.
         Some(_) => 0..8,
         None => 0..32,
     };
@@ -106,10 +108,9 @@ pub fn build_ack_frame(stream_id:u8,next_sequence:u16,destination:Option<u64>,
         let start=slot*19;
         ack[start]=entry[0];
         ack[start+1..start+3].copy_from_slice(&next_sequence.to_be_bytes());
-        // 16-byte selective-ack mask is zero: only contiguous data is acknowledged.
     }
     let mut out=Vec::with_capacity(HEADER_SIZE+destination.map(|_|8).unwrap_or(0)+ACK_SIZE);
-    out.push(0); // not application data: acknowledgement/control frame
+    out.push(0);
     out.push(stream_id);
     out.extend_from_slice(&(ACK_SIZE as u16).to_be_bytes());
     out.extend_from_slice(&u16::MAX.to_be_bytes());
@@ -161,6 +162,8 @@ mod tests {
     fn builds_retail_shaped_first_data_message() {
         let frame=build_data_frame(0,1,1,&[],&[0x61,0,0,0,0x0a,0],true).unwrap();
         assert_eq!(frame,vec![0x0f,0,0,6,0,1,0,1,0,0x61,0,0,0,0x0a,0]);
+        assert!(build_data_frame(0,0,1,&[],b"x",true).is_err());
+        assert!(build_data_frame(0,u16::MAX,1,&[],b"x",true).is_err());
     }
 
     #[test]
