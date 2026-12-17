@@ -27,7 +27,8 @@ const NETWORK_ERROR: u8 = 255;
 const ERR_TOO_MANY: i32 = 2;
 const ERR_VERSION_LOW: i32 = 3;
 const ERR_VERSION_HIGH: i32 = 4;
-const ERR_NOT_FOUND: i32 = 7;
+const ERR_CONNECT_FAILURE: i32 = 5;
+const ERR_NOT_FOUND: i32 = 6;
 const ERR_UNKNOWN: i32 = -1;
 const NETWORK_INFO: usize = 0x480;
 const NODE_SIZE: usize = 0x40;
@@ -219,7 +220,8 @@ async fn client(mut socket: TcpStream, peer_addr: SocketAddr, state: Arc<Mutex<S
                         send(&tx, SCAN_REPLY_END, &[]);
                     }
                     CONNECT => {
-                        if !initialized || data.len() < 0x4FC || my_room.is_some() { error(&tx, ERR_NOT_FOUND); continue; }
+                        if !initialized { error(&tx, ERR_CONNECT_FAILURE); continue; }
+                        if data.len() < 0x4FC || my_room.is_some() { error(&tx, ERR_NOT_FOUND); continue; }
                         let network_info = &data[0x7c..0x7c+NETWORK_INFO];
                         let mut sid = [0u8;16]; sid.copy_from_slice(&network_info[16..32]);
                         let version = u32::from_le_bytes(data[0x74..0x78].try_into()?) as u16;
