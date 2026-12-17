@@ -46,6 +46,7 @@ impl TryFrom<u16> for PacketType {
             2 => PacketType::Data,
             3 => PacketType::Disconnect,
             4 => PacketType::Ping,
+            8 => PacketType::PiaKeepalive,
             _ => return Err(Error::Invalid("unknown PRUDP packet type")),
         })
     }
