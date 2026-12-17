@@ -709,11 +709,32 @@ async fn handle_packet(
                 let node_id = u32::from_le_bytes(packet.payload[0..4].try_into()?) as usize;
                 let mut state = state.lock().await;
                 if let Some(room) = state.rooms.get_mut(&session) {
-                    if let Some((member_id, member)) = room.members.iter()
+                    if room.owner != client.id {
+                        send_network_error(tx, ERR_CONNECT_REJECTED);
+                    } else if let Some((member_id, member)) = room.members.iter()
                         .find(|(_, member)| member.node_id == node_id)
                         .map(|(id, member)| (*id, member.clone()))
                     {
                         send_network_error(&member.tx, ERR_CONNECT_REJECTED);
+                        let removed_ip = ip_value(node_ip(node_id));
+                        if let Some(bridge) = room.pia_bridge.as_mut() { bridge.remove_member(member_id); }
+                        let affected: Vec<ProxyInfo> = room.proxy_connections.iter().copied()
+                            .filter(|link| link.source_ip == removed_ip || link.dest_ip == removed_ip).collect();
+                        for link in affected {
+                            let (peer_ip, notify) = if link.source_ip == removed_ip {
+                                (link.dest_ip, link)
+                            } else {
+                                (link.source_ip, ProxyInfo {
+                                    source_ip: link.dest_ip, source_port: link.dest_port,
+                                    dest_ip: link.source_ip, dest_port: link.source_port,
+                                    protocol: link.protocol,
+                                })
+                            };
+                            if let Some(peer) = room.members.values().find(|m| ip_value(node_ip(m.node_id)) == peer_ip) {
+                                send_to(peer, PROXY_DISCONNECT, &proxy_disconnect_payload(notify, 0));
+                            }
+                            room.proxy_connections.remove(&link);
+                        }
                         room.members.remove(&member_id);
                         let at = LDN_NODES + node_id * NODE_SIZE;
                         room.info[at..at + NODE_SIZE].fill(0);
@@ -725,6 +746,7 @@ async fn handle_packet(
                     }
                 }
             }
+            let _ = tx.send(encode(REJECT_REPLY, &[])?);
         }
         REJECT_REPLY => {}
         PROXY_CONNECT | PROXY_CONNECT_REPLY | PROXY_DATA | PROXY_DISCONNECT => {
@@ -744,11 +766,6 @@ async fn handle_packet(
             // The external/direct P2P negotiation is intentionally deferred to the
             // proxy transport phase. The room-control TCP connection remains valid.
             tracing::debug!(packet_type=packet.packet_type, "RyuLDN external proxy message deferred");
-        }
-        PROXY_CONFIG | PROXY_CONNECT | PROXY_CONNECT_REPLY | PROXY_DATA | PROXY_DISCONNECT => {
-            // These messages belong to the separate RyuLDN proxy transport. Do not
-            // interpret them as matchmaking control messages or forward unvalidated data.
-            tracing::debug!(packet_type=packet.packet_type, "RyuLDN proxy packet received before proxy phase");
         }
         SYNC_NETWORK | SCAN_REPLY | SCAN_REPLY_END | CONNECTED | NETWORK_ERROR => {
             tracing::debug!(packet_type=packet.packet_type, "ignored server-to-client RyuLDN packet");
