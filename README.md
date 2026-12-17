@@ -139,6 +139,16 @@ host's UDP port as the NAT check saw it (`nncs` reports each probe to every
 The game server's address and the NAT check's must be two different IPs (locally `127.0.0.1` and
 `127.0.0.2`); one IP for both fails the NAT check (2618-0201).
 
+## Super Smash Bros. Ultimate
+
+An opt-in NEX integration is available with `NEX_GAME=ssbu`. It adds the
+Pia 5.19 packet-type-8 keepalive acknowledgement and SSBU online-init
+compatibility for DataStore (0x73) and Utility (0x6E), while reusing Rustendo's
+NEX auth, secure connection, matchmaking and NAT services. The initialization
+handlers are still stubs, not complete game-mode support. See
+[docs/super-smash-bros-ultimate.md](docs/super-smash-bros-ultimate.md) for
+configuration and validation status.
+
 ## Security notes
 
 - This build is made for a home or LAN server. The page listens on loopback by default; to
