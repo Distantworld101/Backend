@@ -31,7 +31,7 @@ struct PendingReliable {
 pub struct Pia4Host {
     network_id:u32, session_key:[u8;16], host_ip:Ipv4Addr, host_mac:[u8;6], mode:crate::pokemon_sword_modes::GameMode, relay_mode:bool,
     host_constant:u64, host_variable:u32, service_variable:u32, local_network_id:u32,
-    host_location:Vec<u8>, stations:BTreeMap<Ipv4Addr,Station>,
+    host_location:Vec<u8>, host_remote:Option<SocketAddr>, stations:BTreeMap<Ipv4Addr,Station>,
     broadcast_rx:BTreeMap<(Ipv4Addr,u32),crate::pia4_broadcast::Receiver>,
     broadcast_tx:BTreeMap<(Ipv4Addr,u32),crate::pia4_broadcast::Sender>,
     broadcast_last:BTreeMap<(Ipv4Addr,u32),Instant>, peer_snapshots:BTreeMap<Ipv4Addr,Vec<u8>>,
@@ -162,7 +162,7 @@ impl Pia4Host {
             tracing::info!("Link Trade host snapshot disabled; set LDN_HOST_SNAPSHOT_HEX to a valid 3456-byte retail snapshot");
         }
         Self {network_id,session_key,host_ip,host_mac,mode,relay_mode,host_constant,host_variable,service_variable,
-            local_network_id,host_location,stations:BTreeMap::new(),broadcast_rx:BTreeMap::new(),broadcast_tx:BTreeMap::new(),
+            local_network_id,host_location,host_remote:None,stations:BTreeMap::new(),broadcast_rx:BTreeMap::new(),broadcast_tx:BTreeMap::new(),
             broadcast_last:BTreeMap::new(),peer_snapshots:BTreeMap::new(),host_snapshot,
             reliable_rx:BTreeMap::new(),mesh_rx:BTreeMap::new(),reliable_tx:BTreeMap::new(),reliable_pending:BTreeMap::new(),sync_rounds:BTreeMap::new(),sequence:1,mesh_counter:0,
             last_update:Instant::now()-Duration::from_secs(1),last_mesh:Instant::now()}
@@ -180,6 +180,8 @@ impl Pia4Host {
         tracing::info!(%ip,%advertised_ip,index,"Pia v4 station seated");
         Ok(())
     }
+    pub fn set_host_remote(&mut self, remote:SocketAddr) { self.host_remote=Some(remote); }
+
     pub fn unseat(&mut self,ip:Ipv4Addr) {
         if self.stations.remove(&ip).is_some() {
             self.reliable_rx.retain(|(peer,_,_),_|*peer!=ip);
@@ -336,7 +338,9 @@ impl Pia4Host {
         } else { Vec::new() };
         let targets=relay_targets(&self.stations,sender_ip,message.destination,
             message.protocol,message.port,&reliable_destinations);
-        if targets.is_empty() {
+        let to_host=sender_ip!=self.host_ip && self.host_remote.is_some()
+            && (message.destination==0 || message.destination==self.host_constant);
+        if targets.is_empty() && !to_host {
             tracing::trace!(%sender_ip, mode=?self.mode, destination=message.destination, protocol=message.protocol,
                 "Pia relay has no matching peer");
             return Ok(());
@@ -370,6 +374,15 @@ impl Pia4Host {
                 &self.session_key,self.network_id,self.host_mac,nonce,&plaintext,
             )?;
             socket.send_to(&packet,self.station_addr(target)).await?;
+        }
+        if to_host {
+            if let Some(remote)=self.host_remote {
+                let nonce=random_bytes::<8>();
+                let packet=crate::pia4::encrypt(
+                    &self.session_key,self.network_id,self.host_mac,nonce,&plaintext,
+                )?;
+                socket.send_to(&packet,remote).await?;
+            }
         }
         Ok(())
     }
@@ -537,6 +550,19 @@ impl Pia4Host {
         }
         tracing::trace!(%ip,mode=?self.mode,station_index,protocol=message.protocol,port=message.port,
             stream=frame.stream_id,sequence=frame.sequence,"Sword reliable frame handled");
+        Ok(())
+    }
+
+    /// Process a PIA datagram originating from the RyuLDN room owner, represented by
+    /// this host's station identity. Replies to this identity are sent through host_remote.
+    pub async fn on_host_datagram(&mut self,socket:&UdpSocket,data:&[u8],src:SocketAddr)->anyhow::Result<()> {
+        self.host_remote=Some(src);
+        let plain=match crate::pia4::decrypt(data,&self.session_key,self.network_id,self.host_mac) {
+            Ok(p)=>p, Err(e)=>{tracing::trace!(error=%e,"unauthenticated host Pia datagram");return Ok(())}
+        };
+        for message in crate::pia4::parse_messages(&plain)? {
+            self.relay_message(socket,self.host_ip,&message).await?;
+        }
         Ok(())
     }
 
