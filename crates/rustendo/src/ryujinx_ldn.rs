@@ -1,15 +1,82 @@
-//! RyuLDN TCP wire framing used by Ryujinx's internet LDN mode.
+//! Ryujinx RyuLDN TCP matchmaking/control protocol.
 //!
-//! This is deliberately separate from the Switch ldn_mitm framing in ldn_mitm.rs.
-//! Packet payload layouts and matchmaking behavior are implemented by later phases.
+//! Kept separate from the Switch ldn_mitm listener. This module implements the RLDN
+//! 10-byte little-endian header and the room-control messages; game UDP proxying is a
+//! separate transport phase.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
+use std::{
+    collections::{BTreeMap, HashMap},
+    net::{Ipv4Addr, SocketAddr},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::{mpsc, Mutex},
+};
 
-pub(crate) const MAGIC: u32 = 0x4e44_4c52; // "RLDN" on the wire
+pub(crate) const MAGIC: u32 = 0x4e44_4c52; // "RLDN" little-endian
 pub(crate) const VERSION: u8 = 1;
 pub(crate) const HEADER_LEN: usize = 10;
 pub(crate) const MAX_PACKET_SIZE: usize = 131_072;
 pub(crate) const MAX_PAYLOAD_SIZE: usize = MAX_PACKET_SIZE - HEADER_LEN;
+
+const PORT: u16 = 24872;
+const NETWORK_INFO_SIZE: usize = 0x480;
+const NODE_SIZE: usize = 0x40;
+const NODE_COUNT_MAX: usize = 8;
+const NETWORK_ID_SESSION: usize = 0x10;
+const COMMON_MAC: usize = 0x20;
+const COMMON_SSID: usize = 0x26;
+const COMMON_CHANNEL: usize = 0x48;
+const COMMON_NETWORK_TYPE: usize = 0x4b;
+const LDN_SECURITY_MODE: usize = 0x60;
+const LDN_ACCEPT_POLICY: usize = 0x62;
+const LDN_NODE_COUNT_MAX: usize = 0x66;
+const LDN_NODE_COUNT: usize = 0x67;
+const LDN_NODES: usize = 0x68;
+const LDN_ADVERTISE_SIZE: usize = 0x26a;
+const LDN_ADVERTISE_DATA: usize = 0x26c;
+
+// RyuLDN PacketId values (Ryubing/LdnServer Network/Types/PacketId.cs).
+const INITIALIZE: u8 = 0;
+const PASSPHRASE: u8 = 1;
+const CREATE_ACCESS_POINT: u8 = 2;
+const CREATE_ACCESS_POINT_PRIVATE: u8 = 3;
+const EXTERNAL_PROXY: u8 = 4;
+const EXTERNAL_PROXY_TOKEN: u8 = 5;
+const EXTERNAL_PROXY_STATE: u8 = 6;
+const SYNC_NETWORK: u8 = 7;
+const REJECT: u8 = 8;
+const REJECT_REPLY: u8 = 9;
+const SCAN: u8 = 10;
+const SCAN_REPLY: u8 = 11;
+const SCAN_REPLY_END: u8 = 12;
+const CONNECT: u8 = 13;
+const CONNECT_PRIVATE: u8 = 14;
+const CONNECTED: u8 = 15;
+const DISCONNECT: u8 = 16;
+const PROXY_CONFIG: u8 = 17;
+const PROXY_CONNECT: u8 = 18;
+const PROXY_CONNECT_REPLY: u8 = 19;
+const PROXY_DATA: u8 = 20;
+const PROXY_DISCONNECT: u8 = 21;
+const SET_ACCEPT_POLICY: u8 = 22;
+const SET_ADVERTISE_DATA: u8 = 23;
+const PING: u8 = 254;
+const NETWORK_ERROR: u8 = 255;
+
+const ERR_TOO_MANY_PLAYERS: i32 = 2;
+const ERR_VERSION_TOO_LOW: i32 = 3;
+const ERR_VERSION_TOO_HIGH: i32 = 4;
+const ERR_CONNECT_FAILURE: i32 = 5;
+const ERR_CONNECT_NOT_FOUND: i32 = 6;
+const ERR_CONNECT_REJECTED: i32 = 8;
+const ERR_UNKNOWN: i32 = -1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Packet {
@@ -17,7 +84,7 @@ pub(crate) struct Packet {
     pub payload: Vec<u8>,
 }
 
-/// Incremental decoder: TCP may split a header/payload or coalesce several packets.
+/// Incremental TCP decoder: reads may split a frame or contain several frames.
 #[derive(Default)]
 pub(crate) struct Decoder {
     buffer: Vec<u8>,
@@ -56,7 +123,6 @@ impl Decoder {
             self.buffer.drain(..frame_len);
             packets.push(Packet { packet_type, payload });
         }
-
         Ok(packets)
     }
 
@@ -78,57 +144,580 @@ pub(crate) fn encode(packet_type: u8, payload: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+fn error_packet(code: i32) -> Vec<u8> {
+    encode(NETWORK_ERROR, &code.to_le_bytes()).expect("fixed RyuLDN error packet")
+}
+
+fn read_c_string(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).trim().to_owned()
+}
+
+fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut out = [0u8; N];
+    for chunk in out.chunks_mut(8) {
+        let value = crate::util::random_u64().to_le_bytes();
+        chunk.copy_from_slice(&value[..chunk.len()]);
+    }
+    out
+}
+
+fn node_mac() -> [u8; 6] {
+    let mut mac = random_bytes::<6>();
+    mac[0] = (mac[0] | 0x02) & 0xfe; // locally administered unicast
+    mac
+}
+
+fn node_ip(index: usize) -> Ipv4Addr {
+    Ipv4Addr::new(10, 114, 0, index as u8 + 1)
+}
+
+fn put_node(info: &mut [u8], index: usize, name: &[u8; 33], mac: &[u8; 6], version: u16) {
+    let start = LDN_NODES + index * NODE_SIZE;
+    info[start..start + NODE_SIZE].fill(0);
+    let ip = node_ip(index).octets();
+    info[start..start + 4].copy_from_slice(&ip.into_iter().rev().collect::<Vec<_>>());
+    info[start + 4..start + 10].copy_from_slice(mac);
+    info[start + 0x0a] = index as u8;
+    info[start + 0x0b] = 1;
+    info[start + 0x0c..start + 0x0c + 33].copy_from_slice(name);
+    info[start + 0x2e..start + 0x30].copy_from_slice(&version.to_le_bytes());
+}
+
+fn make_network_info(
+    request: &[u8],
+    private: bool,
+    name: &[u8; 33],
+    mac: &[u8; 6],
+) -> Result<(Vec<u8>, [u8; 16], String)> {
+    // CreateAccessPoint: SecurityConfig(0x44), UserConfig(0x30), NetworkConfig(0x20),
+    // RyuNetworkConfig(0x28), then variable advertise data. Private AP inserts
+    // SecurityParameter(0x20) after SecurityConfig.
+    let (user_at, network_at, ryu_at, advertise_at) = if private {
+        (0x64, 0x94, 0xb4, 0xdc)
+    } else {
+        (0x44, 0x74, 0x94, 0xbc)
+    };
+    if request.len() < advertise_at {
+        bail!("RyuLDN CreateAccessPoint payload shorter than fixed structure");
+    }
+    let advertise = &request[advertise_at..];
+    if advertise.len() > 384 {
+        bail!("RyuLDN advertisement exceeds 384 bytes");
+    }
+
+    let mut session_id = if private {
+        request.get(0x34..0x44).context("private AP missing session ID")?.try_into()?
+    } else {
+        random_bytes::<16>()
+    };
+    if session_id.iter().all(|b| *b == 0) {
+        session_id = random_bytes::<16>();
+    }
+
+    let network = &request[network_at..network_at + 0x20];
+    let security_mode = u16::from_le_bytes(request[0..2].try_into()?);
+    let channel = u16::from_le_bytes(network[0x10..0x12].try_into()?);
+    let max_nodes = network[0x12].clamp(2, NODE_COUNT_MAX as u8);
+    let version = u16::from_le_bytes(network[0x14..0x16].try_into()?);
+
+    let mut info = vec![0u8; NETWORK_INFO_SIZE];
+    info[0..8].copy_from_slice(&network[0..8]); // LocalCommunicationId
+    info[10..12].copy_from_slice(&network[10..12]); // SceneId
+    info[NETWORK_ID_SESSION..NETWORK_ID_SESSION + 16].copy_from_slice(&session_id);
+    info[COMMON_MAC..COMMON_MAC + 6].copy_from_slice(mac);
+
+    let ssid = format!("Rustendo-{}", session_id[..4].iter().map(|b| format!("{b:02x}")).collect::<String>());
+    info[COMMON_SSID] = ssid.len() as u8;
+    info[COMMON_SSID + 1..COMMON_SSID + 1 + ssid.len()].copy_from_slice(ssid.as_bytes());
+    info[COMMON_CHANNEL..COMMON_CHANNEL + 2].copy_from_slice(&channel.to_le_bytes());
+    info[0x4a] = 3;
+    info[COMMON_NETWORK_TYPE] = 2;
+    info[LDN_SECURITY_MODE..LDN_SECURITY_MODE + 2].copy_from_slice(&security_mode.to_le_bytes());
+    info[LDN_ACCEPT_POLICY] = 0;
+    info[LDN_NODE_COUNT_MAX] = max_nodes;
+    info[LDN_NODE_COUNT] = 1;
+    put_node(&mut info, 0, name, mac, version);
+    info[LDN_ADVERTISE_SIZE..LDN_ADVERTISE_SIZE + 2]
+        .copy_from_slice(&(advertise.len() as u16).to_le_bytes());
+    info[LDN_ADVERTISE_DATA..LDN_ADVERTISE_DATA + advertise.len()].copy_from_slice(advertise);
+
+    let passphrase = read_c_string(&request[4..4 + 64]);
+    let _ = (user_at, ryu_at); // These fixed fields are validated by their containing length.
+    Ok((info, session_id, passphrase))
+}
+
+#[derive(Clone)]
+struct Member {
+    tx: mpsc::UnboundedSender<Vec<u8>>,
+    node_id: usize,
+}
+
+struct Room {
+    info: Vec<u8>,
+    owner: u64,
+    passphrase: String,
+    members: BTreeMap<u64, Member>,
+}
+
+#[derive(Default)]
+struct ServerState {
+    rooms: HashMap<[u8; 16], Room>,
+}
+
+struct Client {
+    id: u64,
+    initialized: bool,
+    mac: [u8; 6],
+    name: [u8; 33],
+    passphrase: String,
+    room: Option<[u8; 16]>,
+}
+
+impl Client {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            initialized: false,
+            mac: node_mac(),
+            name: [0; 33],
+            passphrase: String::new(),
+            room: None,
+        }
+    }
+}
+
+fn send_to(member: &Member, kind: u8, payload: &[u8]) {
+    if let Ok(bytes) = encode(kind, payload) {
+        let _ = member.tx.send(bytes);
+    }
+}
+
+fn send_network_error(tx: &mpsc::UnboundedSender<Vec<u8>>, code: i32) {
+    let _ = tx.send(error_packet(code));
+}
+
+async fn leave_room(client: &mut Client, state: &Arc<Mutex<ServerState>>) {
+    let Some(session) = client.room.take() else { return; };
+    let mut state = state.lock().await;
+    let Some(room) = state.rooms.get_mut(&session) else { return; };
+
+    if room.owner == client.id {
+        let room = state.rooms.remove(&session).expect("room existed");
+        for member in room.members.values() {
+            send_network_error(&member.tx, ERR_CONNECT_NOT_FOUND);
+        }
+        return;
+    }
+
+    if let Some(member) = room.members.remove(&client.id) {
+        let at = LDN_NODES + member.node_id * NODE_SIZE;
+        room.info[at..at + NODE_SIZE].fill(0);
+        room.info[at + 0x0a] = member.node_id as u8;
+        room.info[LDN_NODE_COUNT] = room.info[LDN_NODES..LDN_NODES + NODE_COUNT_MAX * NODE_SIZE]
+            .chunks_exact(NODE_SIZE)
+            .filter(|node| node[0x0b] != 0)
+            .count() as u8;
+        let info = room.info.clone();
+        for peer in room.members.values() {
+            send_to(peer, SYNC_NETWORK, &info);
+        }
+    }
+}
+
+async fn create_room(
+    client: &mut Client,
+    payload: &[u8],
+    private: bool,
+    tx: &mpsc::UnboundedSender<Vec<u8>>,
+    state: &Arc<Mutex<ServerState>>,
+) -> Result<()> {
+    if !client.initialized {
+        send_network_error(tx, ERR_CONNECT_FAILURE);
+        return Ok(());
+    }
+    leave_room(client, state).await;
+    let (info, session, passphrase) = match make_network_info(payload, private, &client.name, &client.mac) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::debug!(error=%e, "invalid RyuLDN create-access-point payload");
+            send_network_error(tx, ERR_UNKNOWN);
+            return Ok(());
+        }
+    };
+    let mut members = BTreeMap::new();
+    members.insert(client.id, Member { tx: tx.clone(), node_id: 0 });
+    let room = Room { info: info.clone(), owner: client.id, passphrase, members };
+    state.lock().await.rooms.insert(session, room);
+    client.room = Some(session);
+    send_to(&Member { tx: tx.clone(), node_id: 0 }, CONNECTED, &info);
+    tracing::info!(client_id=client.id, session=%session.iter().map(|b|format!("{b:02x}")).collect::<String>(), "RyuLDN room created");
+    Ok(())
+}
+
+async fn scan_rooms(
+    client: &Client,
+    payload: &[u8],
+    tx: &mpsc::UnboundedSender<Vec<u8>>,
+    state: &Arc<Mutex<ServerState>>,
+) -> Result<()> {
+    if payload.len() != 0x60 {
+        send_network_error(tx, ERR_UNKNOWN);
+        return Ok(());
+    }
+    // ScanFilter is 0x60 bytes. Filter flags are the final defined byte (0x59):
+    // bit 0 local communication ID, bit 1 session ID, bit 2 network type,
+    // bit 4 SSID, bit 5 scene ID.
+    let flags = payload[0x59];
+    let rooms = state.lock().await;
+    for (session, room) in &rooms.rooms {
+        if room.passphrase != client.passphrase || room.owner == client.id {
+            continue;
+        }
+        let info = &room.info;
+        if flags & 0x01 != 0 && info[0..8] != payload[0..8] { continue; }
+        if flags & 0x20 != 0 && info[10..12] != payload[10..12] { continue; }
+        if flags & 0x02 != 0 && session.as_slice() != &payload[0x10..0x20] { continue; }
+        if flags & 0x04 != 0 && info[COMMON_NETWORK_TYPE] != payload[0x20] { continue; }
+        if flags & 0x10 != 0 {
+            let ssid_len = payload[0x27].min(33) as usize;
+            if info[COMMON_SSID] as usize != ssid_len
+                || info[COMMON_SSID + 1..COMMON_SSID + 1 + ssid_len] != payload[0x28..0x28 + ssid_len]
+            { continue; }
+        }
+        if info[LDN_ACCEPT_POLICY] == 1 || info[LDN_NODE_COUNT] == 0 { continue; }
+        let _ = tx.send(encode(SCAN_REPLY, info)?);
+    }
+    let _ = tx.send(encode(SCAN_REPLY_END, &[])?);
+    Ok(())
+}
+
+async fn connect_room(
+    client: &mut Client,
+    payload: &[u8],
+    tx: &mpsc::UnboundedSender<Vec<u8>>,
+    state: &Arc<Mutex<ServerState>>,
+) -> Result<()> {
+    const USER_OFFSET: usize = 0x44;
+    const VERSION_OFFSET: usize = 0x74;
+    const NETWORK_INFO_OFFSET: usize = 0x7c;
+    if !client.initialized || payload.len() != 0x4fc {
+        send_network_error(tx, ERR_CONNECT_FAILURE);
+        return Ok(());
+    }
+    leave_room(client, state).await;
+    let mut name = [0u8; 33];
+    name.copy_from_slice(&payload[USER_OFFSET..USER_OFFSET + 33]);
+    let version = u32::from_le_bytes(payload[VERSION_OFFSET..VERSION_OFFSET + 4]) as u16;
+    let requested_info = &payload[NETWORK_INFO_OFFSET..NETWORK_INFO_OFFSET + NETWORK_INFO_SIZE];
+    let session: [u8; 16] = requested_info[NETWORK_ID_SESSION..NETWORK_ID_SESSION + 16].try_into()?;
+
+    let mut state = state.lock().await;
+    let Some(room) = state.rooms.get_mut(&session) else {
+        send_network_error(tx, ERR_CONNECT_NOT_FOUND);
+        return Ok(());
+    };
+    let host_version = u16::from_le_bytes(room.info[LDN_NODES + 0x2e..LDN_NODES + 0x30].try_into()?);
+    if version > host_version {
+        send_network_error(tx, ERR_VERSION_TOO_HIGH);
+        return Ok(());
+    }
+    if version < host_version {
+        send_network_error(tx, ERR_VERSION_TOO_LOW);
+        return Ok(());
+    }
+    if room.info[LDN_NODE_COUNT] >= room.info[LDN_NODE_COUNT_MAX] {
+        send_network_error(tx, ERR_TOO_MANY_PLAYERS);
+        return Ok(());
+    }
+    let Some(index) = (1..room.info[LDN_NODE_COUNT_MAX] as usize)
+        .find(|i| room.info[LDN_NODES + i * NODE_SIZE + 0x0b] == 0) else {
+        send_network_error(tx, ERR_TOO_MANY_PLAYERS);
+        return Ok(());
+    };
+    client.name = name;
+    let node = Member { tx: tx.clone(), node_id: index };
+    put_node(&mut room.info, index, &client.name, &client.mac, version);
+    room.info[LDN_NODE_COUNT] = room.info[LDN_NODE_COUNT].saturating_add(1);
+    room.members.insert(client.id, node);
+    client.room = Some(session);
+
+    let info = room.info.clone();
+    let peers: Vec<Member> = room.members.values().cloned().collect();
+    send_to(room.members.get(&client.id).expect("inserted member"), CONNECTED, &info);
+    for peer in peers {
+        send_to(&peer, SYNC_NETWORK, &info);
+    }
+    tracing::info!(client_id=client.id,node_id=index,"RyuLDN client joined room");
+    Ok(())
+}
+
+async fn handle_packet(
+    client: &mut Client,
+    packet: Packet,
+    tx: &mpsc::UnboundedSender<Vec<u8>>,
+    state: &Arc<Mutex<ServerState>>,
+) -> Result<bool> {
+    match packet.packet_type {
+        INITIALIZE => {
+            if packet.payload.len() != 0x16 {
+                send_network_error(tx, ERR_UNKNOWN);
+                return Ok(false);
+            }
+            if !client.initialized {
+                let mut response = packet.payload;
+                response[..16].copy_from_slice(&random_bytes::<16>());
+                response[16..22].copy_from_slice(&client.mac);
+                client.initialized = true;
+                let _ = tx.send(encode(INITIALIZE, &response)?);
+            }
+        }
+        PASSPHRASE => {
+            if packet.payload.len() != 0x80 {
+                send_network_error(tx, ERR_UNKNOWN);
+            } else {
+                let passphrase = read_c_string(&packet.payload);
+                client.passphrase = if passphrase.is_empty()
+                    || (passphrase.len() == 16
+                        && passphrase.starts_with("Ryujinx-")
+                        && passphrase[8..].bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+                {
+                    passphrase
+                } else {
+                    String::new()
+                };
+            }
+        }
+        CREATE_ACCESS_POINT => create_room(client, &packet.payload, false, tx, state).await?,
+        CREATE_ACCESS_POINT_PRIVATE => create_room(client, &packet.payload, true, tx, state).await?,
+        SCAN => scan_rooms(client, &packet.payload, tx, state).await?,
+        CONNECT | CONNECT_PRIVATE => connect_room(client, &packet.payload, tx, state).await?,
+        SET_ACCEPT_POLICY => {
+            if packet.payload.len() != 1 {
+                send_network_error(tx, ERR_UNKNOWN);
+            } else if let Some(session) = client.room {
+                let mut state = state.lock().await;
+                if let Some(room) = state.rooms.get_mut(&session) {
+                    room.info[LDN_ACCEPT_POLICY] = packet.payload[0].min(3);
+                    let info = room.info.clone();
+                    for member in room.members.values() {
+                        send_to(member, SYNC_NETWORK, &info);
+                    }
+                }
+            }
+        }
+        SET_ADVERTISE_DATA => {
+            if packet.payload.len() > 384 {
+                send_network_error(tx, ERR_UNKNOWN);
+            } else if let Some(session) = client.room {
+                let mut state = state.lock().await;
+                if let Some(room) = state.rooms.get_mut(&session) {
+                    room.info[LDN_ADVERTISE_SIZE..LDN_ADVERTISE_SIZE + 2]
+                        .copy_from_slice(&(packet.payload.len() as u16).to_le_bytes());
+                    room.info[LDN_ADVERTISE_DATA..LDN_ADVERTISE_DATA + 384].fill(0);
+                    room.info[LDN_ADVERTISE_DATA..LDN_ADVERTISE_DATA + packet.payload.len()]
+                        .copy_from_slice(&packet.payload);
+                    let info = room.info.clone();
+                    for member in room.members.values() {
+                        send_to(member, SYNC_NETWORK, &info);
+                    }
+                }
+            }
+        }
+        REJECT => {
+            if packet.payload.len() != 8 {
+                send_network_error(tx, ERR_UNKNOWN);
+            } else if let Some(session) = client.room {
+                let node_id = u32::from_le_bytes(packet.payload[0..4].try_into()?) as usize;
+                let mut state = state.lock().await;
+                if let Some(room) = state.rooms.get_mut(&session) {
+                    if let Some((member_id, member)) = room.members.iter()
+                        .find(|(_, member)| member.node_id == node_id)
+                        .map(|(id, member)| (*id, member.clone()))
+                    {
+                        send_network_error(&member.tx, ERR_CONNECT_REJECTED);
+                        room.members.remove(&member_id);
+                        let at = LDN_NODES + node_id * NODE_SIZE;
+                        room.info[at..at + NODE_SIZE].fill(0);
+                        room.info[at + 0x0a] = node_id as u8;
+                        room.info[LDN_NODE_COUNT] = room.info[LDN_NODES..LDN_NODES + NODE_COUNT_MAX * NODE_SIZE]
+                            .chunks_exact(NODE_SIZE).filter(|n| n[0x0b] != 0).count() as u8;
+                        let info = room.info.clone();
+                        for peer in room.members.values() { send_to(peer, SYNC_NETWORK, &info); }
+                    }
+                }
+            }
+        }
+        REJECT_REPLY => {}
+        DISCONNECT => leave_room(client, state).await,
+        PING => {
+            if packet.payload.len() != 2 {
+                send_network_error(tx, ERR_UNKNOWN);
+            } else {
+                let _ = tx.send(encode(PING, &packet.payload)?);
+            }
+        }
+        EXTERNAL_PROXY | EXTERNAL_PROXY_TOKEN | EXTERNAL_PROXY_STATE => {
+            // The external/direct P2P negotiation is intentionally deferred to the
+            // proxy transport phase. The room-control TCP connection remains valid.
+            tracing::debug!(packet_type=packet.packet_type, "RyuLDN external proxy message deferred");
+        }
+        PROXY_CONFIG | PROXY_CONNECT | PROXY_CONNECT_REPLY | PROXY_DATA | PROXY_DISCONNECT => {
+            // These messages belong to the separate RyuLDN proxy transport. Do not
+            // interpret them as matchmaking control messages or forward unvalidated data.
+            tracing::debug!(packet_type=packet.packet_type, "RyuLDN proxy packet received before proxy phase");
+        }
+        SYNC_NETWORK | SCAN_REPLY | SCAN_REPLY_END | CONNECTED | NETWORK_ERROR => {
+            tracing::debug!(packet_type=packet.packet_type, "ignored server-to-client RyuLDN packet");
+        }
+        _ => {
+            tracing::debug!(packet_type=packet.packet_type, "unknown RyuLDN packet ignored");
+        }
+    }
+    Ok(true)
+}
+
+async fn serve_client(stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<ServerState>>, next_id: Arc<AtomicU64>) -> Result<()> {
+    let id = next_id.fetch_add(1, Ordering::Relaxed);
+    let (mut reader, mut writer) = stream.into_split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let writer_task = tokio::spawn(async move {
+        while let Some(bytes) = rx.recv().await {
+            if writer.write_all(&bytes).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut client = Client::new(id);
+    let mut decoder = Decoder::default();
+    let mut buffer = [0u8; 8192];
+    let result = loop {
+        let count = match reader.read(&mut buffer).await {
+            Ok(0) => break Ok(()),
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => break Err(error.into()),
+        };
+        let packets = match decoder.push(&buffer[..count]) {
+            Ok(packets) => packets,
+            Err(error) => break Err(error),
+        };
+        for packet in packets {
+            if let Err(error) = handle_packet(&mut client, packet, &tx, &state).await {
+                break Err(error);
+            }
+        }
+        if decoder.buffered_len() > MAX_PACKET_SIZE {
+            break Err(anyhow::anyhow!("RyuLDN frame buffer exceeded limit"));
+        }
+    };
+    leave_room(&mut client, &state).await;
+    drop(tx);
+    writer_task.abort();
+    tracing::debug!(%peer,client_id=id,"RyuLDN TCP client disconnected");
+    result
+}
+
+/// Run the RyuLDN TCP matchmaking listener. Game datagram proxying is deliberately separate.
+pub(crate) async fn run() -> Result<()> {
+    let bind = std::env::var("RYUJINX_LDN_BIND").unwrap_or_else(|_| "0.0.0.0".into());
+    let port: u16 = std::env::var("RYUJINX_LDN_PORT")
+        .unwrap_or_else(|_| PORT.to_string())
+        .parse()
+        .context("RYUJINX_LDN_PORT must be a valid TCP port")?;
+    let listener = TcpListener::bind((bind.as_str(), port))
+        .await
+        .with_context(|| format!("bind RyuLDN TCP listener {bind}:{port}"))?;
+    let state = Arc::new(Mutex::new(ServerState::default()));
+    let next_id = Arc::new(AtomicU64::new(1));
+    tracing::info!(%bind,port,"RyuLDN matchmaking TCP listener ready");
+
+    loop {
+        let (stream, peer) = listener.accept().await?;
+        let state = state.clone();
+        let next_id = next_id.clone();
+        tokio::spawn(async move {
+            if let Err(error) = serve_client(stream, peer, state, next_id).await {
+                tracing::debug!(%peer,error=%error,"RyuLDN client session ended");
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn header_matches_rldn_wire_layout() {
-        let bytes = encode(0x0a, &[1, 2, 3]).unwrap();
+        let bytes = encode(SCAN, &[1, 2, 3]).unwrap();
         assert_eq!(&bytes[..4], b"RLDN");
-        assert_eq!(bytes[4], 0x0a);
-        assert_eq!(bytes[5], 1);
+        assert_eq!(bytes[4], SCAN);
+        assert_eq!(bytes[5], VERSION);
         assert_eq!(i32::from_le_bytes(bytes[6..10].try_into().unwrap()), 3);
+        assert_eq!(HEADER_LEN, 10);
     }
 
     #[test]
     fn decoder_handles_split_header_and_payload() {
-        let encoded = encode(0x0b, b"ryujinx").unwrap();
+        let encoded = encode(SCAN, b"ryujinx").unwrap();
         let mut decoder = Decoder::default();
         assert!(decoder.push(&encoded[..4]).unwrap().is_empty());
         assert!(decoder.push(&encoded[4..12]).unwrap().is_empty());
         let packets = decoder.push(&encoded[12..]).unwrap();
-        assert_eq!(packets, vec![Packet { packet_type: 0x0b, payload: b"ryujinx".to_vec() }]);
+        assert_eq!(packets, vec![Packet { packet_type: SCAN, payload: b"ryujinx".to_vec() }]);
         assert_eq!(decoder.buffered_len(), 0);
     }
 
     #[test]
     fn decoder_handles_multiple_packets_in_one_read() {
-        let mut bytes = encode(0, b"init").unwrap();
-        bytes.extend_from_slice(&encode(10, b"scan").unwrap());
+        let mut bytes = encode(INITIALIZE, b"init").unwrap();
+        bytes.extend_from_slice(&encode(SCAN, b"scan").unwrap());
         let mut decoder = Decoder::default();
         let packets = decoder.push(&bytes).unwrap();
         assert_eq!(packets.len(), 2);
-        assert_eq!(packets[0].packet_type, 0);
-        assert_eq!(packets[1].packet_type, 10);
+        assert_eq!(packets[0].packet_type, INITIALIZE);
+        assert_eq!(packets[1].packet_type, SCAN);
     }
 
     #[test]
     fn decoder_rejects_bad_magic_version_and_lengths() {
-        let mut decoder = Decoder::default();
-        assert!(decoder.push(b"NOPE\x00\x01\x00\x00\x00\x00").is_err());
-
-        let mut bad_version = encode(0, &[]).unwrap();
+        assert!(Decoder::default().push(b"NOPE\x00\x01\x00\x00\x00\x00").is_err());
+        let mut bad_version = encode(INITIALIZE, &[]).unwrap();
         bad_version[5] = 2;
         assert!(Decoder::default().push(&bad_version).is_err());
-
-        let mut bad_length = encode(0, &[]).unwrap();
+        let mut bad_length = encode(INITIALIZE, &[]).unwrap();
         bad_length[6..10].copy_from_slice(&(-1i32).to_le_bytes());
         assert!(Decoder::default().push(&bad_length).is_err());
     }
 
     #[test]
     fn encode_rejects_oversized_payload() {
-        assert!(encode(0, &vec![0; MAX_PAYLOAD_SIZE + 1]).is_err());
+        assert!(encode(INITIALIZE, &vec![0; MAX_PAYLOAD_SIZE + 1]).is_err());
+    }
+
+    #[test]
+    fn create_ap_builds_sized_network_info_and_node() {
+        let mut request = vec![0u8; 0xbc + 5];
+        request[0x74 + 0x12] = 4;
+        request[0x74 + 0x14..0x74 + 0x16].copy_from_slice(&7u16.to_le_bytes());
+        request[0xbc..].copy_from_slice(b"hello");
+        let (info, session, _) = make_network_info(&request, false, &[0; 33], &[2, 1, 2, 3, 4, 5]).unwrap();
+        assert_eq!(info.len(), NETWORK_INFO_SIZE);
+        assert_eq!(&info[NETWORK_ID_SESSION..NETWORK_ID_SESSION + 16], &session);
+        assert_eq!(info[LDN_NODE_COUNT], 1);
+        assert_eq!(info[LDN_NODE_COUNT_MAX], 4);
+        assert_eq!(u16::from_le_bytes(info[LDN_ADVERTISE_SIZE..LDN_ADVERTISE_SIZE + 2].try_into().unwrap()), 5);
+    }
+
+    #[test]
+    fn private_ap_uses_security_parameter_session_id() {
+        let mut request = vec![0u8; 0xdc];
+        request[0x34..0x44].copy_from_slice(&[0x5a; 16]);
+        request[0x94 + 0x12] = 3;
+        let (info, session, _) = make_network_info(&request, true, &[0; 33], &[2, 1, 2, 3, 4, 5]).unwrap();
+        assert_eq!(session, [0x5a; 16]);
+        assert_eq!(&info[NETWORK_ID_SESSION..NETWORK_ID_SESSION + 16], &[0x5a; 16]);
     }
 }
