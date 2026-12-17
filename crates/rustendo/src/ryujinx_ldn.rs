@@ -367,9 +367,17 @@ async fn leave_room(client: &mut Client, state: &Arc<Mutex<ServerState>>) {
         let affected: Vec<ProxyInfo> = room.proxy_connections.iter().copied()
             .filter(|link| link.source_ip == leaving_ip || link.dest_ip == leaving_ip).collect();
         for link in &affected {
-            let peer_ip = if link.source_ip == leaving_ip { link.dest_ip } else { link.source_ip };
+            let (peer_ip, notify) = if link.source_ip == leaving_ip {
+                (link.dest_ip, *link)
+            } else {
+                (link.source_ip, ProxyInfo {
+                    source_ip: link.dest_ip, source_port: link.dest_port,
+                    dest_ip: link.source_ip, dest_port: link.source_port,
+                    protocol: link.protocol,
+                })
+            };
             if let Some(peer) = room.members.values().find(|m| ip_value(node_ip(m.node_id)) == peer_ip) {
-                send_to(peer, PROXY_DISCONNECT, &proxy_disconnect_payload(*link, 0));
+                send_to(peer, PROXY_DISCONNECT, &proxy_disconnect_payload(notify, 0));
             }
             room.proxy_connections.remove(link);
         }
