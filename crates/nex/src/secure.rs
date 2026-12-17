@@ -360,7 +360,7 @@ impl SecureServer {
     /// [`SecureServer::handle`] for transports that track the pid themselves (WebSocket).
     pub fn handle_for(&self, addr: SocketAddr, pid: u64, message: &[u8]) -> Option<Vec<u8>> {
         let req = Request::decode(message).ok()?;
-        let result = match req.protocol {
+        let result = crate::super_smash_bros_ultimate::response(req.protocol, req.method).unwrap_or_else(|| match req.protocol {
             PROTOCOL => self.call(addr, pid, req.method, &req.params),
             nat::PROTOCOL => self.call_nat(pid, req.method, &req.params),
             crate::datastore::PROTOCOL => match self.datastore.get() {
@@ -388,8 +388,8 @@ impl SecureServer {
                 Ok(Writer::new().u32(0).0.to_vec())
             }
             _ => Err(Some(code::NOT_IMPLEMENTED)),
-        }
-        .map_err(|e| e.unwrap_or(code::INVALID_ARGUMENT));
+        });
+        let result = result.map_err(|e| e.unwrap_or(code::INVALID_ARGUMENT));
         let (protocol, call_id, method) = (req.protocol, req.call_id, req.method);
         Some(
             match result {
