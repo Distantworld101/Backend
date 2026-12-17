@@ -193,10 +193,10 @@ fn make_network_info(
     // CreateAccessPoint: SecurityConfig(0x44), UserConfig(0x30), NetworkConfig(0x20),
     // RyuNetworkConfig(0x28), then variable advertise data. Private AP inserts
     // SecurityParameter(0x20) after SecurityConfig.
-    let (user_at, network_at, ryu_at, advertise_at) = if private {
-        (0x64, 0x94, 0xb4, 0xdc)
+    let (user_at, network_at, advertise_at) = if private {
+        (0x64, 0x94, 0xdc)
     } else {
-        (0x44, 0x74, 0x94, 0xbc)
+        (0x44, 0x74, 0xbc)
     };
     if request.len() < advertise_at {
         bail!("RyuLDN CreateAccessPoint payload shorter than fixed structure");
@@ -243,7 +243,7 @@ fn make_network_info(
     info[LDN_ADVERTISE_DATA..LDN_ADVERTISE_DATA + advertise.len()].copy_from_slice(advertise);
 
     let passphrase = read_c_string(&request[4..4 + 64]);
-    let _ = (user_at, ryu_at); // These fixed fields are validated by their containing length.
+    let _ = user_at; // UserConfig is copied into the room owner node by create_room.
     Ok((info, session_id, passphrase))
 }
 
@@ -337,6 +337,8 @@ async fn create_room(
         return Ok(());
     }
     leave_room(client, state).await;
+    let user_offset = if private { 0x64 } else { 0x44 };
+    client.name.copy_from_slice(&payload[user_offset..user_offset + 33]);
     let (info, session, passphrase) = match make_network_info(payload, private, &client.name, &client.mac) {
         Ok(v) => v,
         Err(e) => {
@@ -365,10 +367,9 @@ async fn scan_rooms(
         send_network_error(tx, ERR_UNKNOWN);
         return Ok(());
     }
-    // ScanFilter is 0x60 bytes. Filter flags are the final defined byte (0x59):
-    // bit 0 local communication ID, bit 1 session ID, bit 2 network type,
-    // bit 4 SSID, bit 5 scene ID.
-    let flags = payload[0x59];
+    // ScanFilter is 0x60 bytes with Pack=8: NetworkId(0x20), NetworkType(u32),
+    // MacAddress(6), Ssid(0x22), Reserved(16), ScanFilterFlag(u8), tail padding.
+    let flags = payload[0x5c];
     let rooms = state.lock().await;
     for (session, room) in &rooms.rooms {
         if room.passphrase != client.passphrase || room.owner == client.id {
@@ -378,11 +379,14 @@ async fn scan_rooms(
         if flags & 0x01 != 0 && info[0..8] != payload[0..8] { continue; }
         if flags & 0x20 != 0 && info[10..12] != payload[10..12] { continue; }
         if flags & 0x02 != 0 && session.as_slice() != &payload[0x10..0x20] { continue; }
-        if flags & 0x04 != 0 && info[COMMON_NETWORK_TYPE] != payload[0x20] { continue; }
+        if flags & 0x04 != 0 {
+            let requested_type = u32::from_le_bytes(payload[0x20..0x24].try_into()?) as u8;
+            if info[COMMON_NETWORK_TYPE] != requested_type { continue; }
+        }
         if flags & 0x10 != 0 {
-            let ssid_len = payload[0x27].min(33) as usize;
+            let ssid_len = payload[0x2a].min(33) as usize;
             if info[COMMON_SSID] as usize != ssid_len
-                || info[COMMON_SSID + 1..COMMON_SSID + 1 + ssid_len] != payload[0x28..0x28 + ssid_len]
+                || info[COMMON_SSID + 1..COMMON_SSID + 1 + ssid_len] != payload[0x2b..0x2b + ssid_len]
             { continue; }
         }
         if info[LDN_ACCEPT_POLICY] == 1 || info[LDN_NODE_COUNT] == 0 { continue; }
