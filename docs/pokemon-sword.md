@@ -32,7 +32,8 @@ The default advertisement is a minimal Link Trade-shaped advertisement with a ra
 - 0x480-byte `NetworkInfo`, eight 0x40-byte node slots, host node identity and join/leave updates.
 - Sword Pia v4 packet authentication/decryption and encryption, SEAD/AES-128-ECB session-key derivation, source-MAC-derived IV, v4 message framing parser/encoder and zlib decoding.
 - Pia 0x14 station connection request/response, 0x24 local-session update/ack, and the initial 0x18 mesh join response/update bootstrap.
-- Pia v4 reliable frame parsing, cumulative acknowledgements for host-addressed 0x7C/0x80 and mesh-port-1 traffic, retransmission of host-generated reliable replies, and RTT request responses.
+- Pia v4 reliable frame parsing, bounded (64-frame) out-of-order receive buffering, start/end-flag fragment reassembly, cumulative acknowledgements for host-addressed 0x7C/0x80 and mesh-port-1 traffic, retransmission of host-generated reliable replies, and RTT request responses.
+- Sync-holder dispatch only after a complete 0x7C application message has been reassembled; individual fragments are no longer interpreted as standalone game messages.
 - Optional UDP hub routing: when `LDN_PIA_RELAY=1`, station locations advertise the host endpoint and the host authenticates each incoming packet against the station MAC before forwarding it to the addressed peer. Relayed packets are re-encrypted under the host MAC while preserving their inner Pia source/destination IDs.
 - Stateful sync-framework ping rounds for holders 97, 110, 120, and 130, followed by the measured BlockDataHolder result/imReady exchange (message 60000).
 - Binary registration, `ldn-mitm` command, direct codec dependencies, configurable LDN scene mode and advertised host node name.
@@ -42,7 +43,7 @@ The default advertisement is a minimal Link Trade-shaped advertisement with a ra
 
 This is an initial server transport implementation, not end-to-end Sword multiplayer. In particular:
 
-- The reliable receiver currently acknowledges contiguous sequences only; selective-ack masks, out-of-order buffering, fragmentation/reassembly, and RTT-adaptive retransmission are not implemented. Host-generated handshake replies use a fixed retry interval.
+- Reliable receive reordering is bounded to 64 queued frames and a 1 MiB reassembled message; the complete retail reset, stream-reinitialization, and selective-ack edge cases still need capture-based validation. Host-generated replies still use a fixed retry interval rather than RTT-adaptive retransmission.
 - Mesh leave is answered, but host migration and complete mesh teardown are not implemented.
 - `LDN_PIA_RELAY=1` currently requires each relay client to have a distinct public source IP. Same-NAT clients should use direct LAN mode. The default mode continues to advertise each client's own address for direct local peer-to-peer traffic.
 - The relay is an authenticated Pia-aware UDP hub, not a layer-2 bridge. It preserves station identity by validating the sender's source-MAC-derived GCM IV and re-encrypting for the advertised host address.
