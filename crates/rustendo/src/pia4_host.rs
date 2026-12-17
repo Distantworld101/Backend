@@ -498,9 +498,9 @@ impl Pia4Host {
             self.acknowledge_reliable(tx_key,&frame);
             return Ok(());
         }
-        let next={
+        let (next,completed_messages)={
             let rx=self.reliable_rx.entry(rx_key).or_default();
-            rx.observe(&frame)
+            rx.observe_messages(&frame)
         };
         if let Some(next_sequence)=next {
             let ack=crate::pia4_reliable::build_ack_frame(
@@ -519,16 +519,19 @@ impl Pia4Host {
                 self.send_message(socket,ip,message.protocol,message.port,ack_destination,0x09,&ack).await?;
             }
         }
-        if frame.is_application_data() && message.protocol==0x7c && message.port==0
-            && frame.payload.len()>=4 {
-            let message_id=u32::from_le_bytes(frame.payload[..4].try_into()?);
-            if crate::pokemon_sword_modes::SYNC_MESSAGE_IDS.contains(&message_id) {
-                let responses={
-                    let round=self.sync_rounds.entry((ip,message_id)).or_default();
-                    round.feed(message_id,&frame.payload[4..])
-                };
-                for (protocol,port,response) in responses {
-                    self.send_reliable_reply(socket,ip,station_constant,station_index,protocol,port,frame.stream_id,&response).await?;
+        // Sync messages are dispatched only after all reliable fragments have been
+        // received in sequence and the complete application payload is reconstructed.
+        for payload in completed_messages {
+            if message.protocol==0x7c && message.port==0 && payload.len()>=4 {
+                let message_id=u32::from_le_bytes(payload[..4].try_into()?);
+                if crate::pokemon_sword_modes::SYNC_MESSAGE_IDS.contains(&message_id) {
+                    let responses={
+                        let round=self.sync_rounds.entry((ip,message_id)).or_default();
+                        round.feed(message_id,&payload[4..])
+                    };
+                    for (protocol,port,response) in responses {
+                        self.send_reliable_reply(socket,ip,station_constant,station_index,protocol,port,frame.stream_id,&response).await?;
+                    }
                 }
             }
         }
