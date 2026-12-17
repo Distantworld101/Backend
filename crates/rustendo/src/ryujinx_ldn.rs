@@ -242,9 +242,8 @@ fn make_network_info(
         .copy_from_slice(&(advertise.len() as u16).to_le_bytes());
     info[LDN_ADVERTISE_DATA..LDN_ADVERTISE_DATA + advertise.len()].copy_from_slice(advertise);
 
-    let passphrase = read_c_string(&request[4..4 + 64]);
     let _ = user_at; // UserConfig is copied into the room owner node by create_room.
-    Ok((info, session_id, passphrase))
+    Ok((info, session_id, String::new()))
 }
 
 #[derive(Clone)]
@@ -339,7 +338,7 @@ async fn create_room(
     leave_room(client, state).await;
     let user_offset = if private { 0x64 } else { 0x44 };
     client.name.copy_from_slice(&payload[user_offset..user_offset + 33]);
-    let (info, session, passphrase) = match make_network_info(payload, private, &client.name, &client.mac) {
+    let (info, session, _security_passphrase) = match make_network_info(payload, private, &client.name, &client.mac) {
         Ok(v) => v,
         Err(e) => {
             tracing::debug!(error=%e, "invalid RyuLDN create-access-point payload");
@@ -349,7 +348,7 @@ async fn create_room(
     };
     let mut members = BTreeMap::new();
     members.insert(client.id, Member { tx: tx.clone(), node_id: 0 });
-    let room = Room { info: info.clone(), owner: client.id, passphrase, members };
+    let room = Room { info: info.clone(), owner: client.id, passphrase: client.passphrase.clone(), members };
     state.lock().await.rooms.insert(session, room);
     client.room = Some(session);
     send_to(&Member { tx: tx.clone(), node_id: 0 }, CONNECTED, &info);
@@ -732,7 +731,7 @@ mod tests {
     #[test]
     fn private_ap_uses_security_parameter_session_id() {
         let mut request = vec![0u8; 0xdc];
-        request[0x34..0x44].copy_from_slice(&[0x5a; 16]);
+        request[0x54..0x64].copy_from_slice(&[0x5a; 16]);
         request[0x94 + 0x12] = 3;
         let (info, session, _) = make_network_info(&request, true, &[0; 33], &[2, 1, 2, 3, 4, 5]).unwrap();
         assert_eq!(session, [0x5a; 16]);
