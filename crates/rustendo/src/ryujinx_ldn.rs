@@ -362,7 +362,7 @@ async fn leave_room(client: &mut Client, state: &Arc<Mutex<ServerState>>) {
     let mut state = state.lock().await;
     let Some(room) = state.rooms.get_mut(&session) else { return; };
     let leaving = room.members.get(&client.id).map(|m| ip_value(node_ip(m.node_id)));
-    if let Some(bridge) = room.pia_bridge.as_mut() { bridge.remove_member(client.id); }
+    if let Some(bridge) = room.pia_bridge.as_mut() { bridge.remove_member(client.id).await; }
     if let Some(leaving_ip) = leaving {
         let affected: Vec<ProxyInfo> = room.proxy_connections.iter().copied()
             .filter(|link| link.source_ip == leaving_ip || link.dest_ip == leaving_ip).collect();
@@ -718,7 +718,7 @@ async fn handle_packet(
                     {
                         send_network_error(&member.tx, ERR_CONNECT_REJECTED);
                         let removed_ip = ip_value(node_ip(node_id));
-                        if let Some(bridge) = room.pia_bridge.as_mut() { bridge.remove_member(member_id); }
+                        if let Some(bridge) = room.pia_bridge.as_mut() { bridge.remove_member(member_id).await; }
                         let affected: Vec<ProxyInfo> = room.proxy_connections.iter().copied()
                             .filter(|link| link.source_ip == removed_ip || link.dest_ip == removed_ip).collect();
                         for link in affected {
