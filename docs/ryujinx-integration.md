@@ -20,23 +20,23 @@ Support Pokémon Sword 1.3.2 (title ID `0100ABF008968000`) between two or more R
 
 ### Phase 1 — RyuLDN transport compatibility (required before emulator testing)
 
-Implement a separate RyuLDN listener/adapter. Do not change the existing Switch `ldn-mitm` wire protocol.
+Implement a separate RyuLDN listener/adapter. Do not change the existing Switch `ldn-mitm` wire protocol. The initial control-plane listener is available as `rustendo ryujinx-ldn`, listening on TCP `0.0.0.0:24872` by default; configure `RYUJINX_LDN_BIND` and `RYUJINX_LDN_PORT` to override it.
 
 The RyuLDN framing contract, as implemented by the Ryubing LdnServer reference, is:
 
 - TCP stream.
-- 12-byte `LdnHeader` followed by `DataSize` bytes.
+- 10-byte `LdnHeader` followed by `DataSize` bytes (packed `uint32 magic`, `uint8 type`, `uint8 version`, `int32 dataSize`).
 - Magic `RLDN` (little-endian integer `0x4e444c52`).
 - Protocol version 1.
 - Packet type byte and payload-size field.
 - Support fragmented TCP reads and multiple complete packets in one read.
 - Reject invalid magic/version, oversized payloads, and malformed packet payloads.
 
-The server-side message flow that must be implemented and tested includes Initialize, Passphrase, CreateAccessPoint, SetAcceptPolicy, SetAdvertiseData, Scan, Connect, Reject, Disconnect, and Ping. The server sends Initialize/Connected/SyncNetwork/ScanReply/ScanReplyEnd/NetworkError/Ping responses as appropriate.
+The initial server implements TCP framing and control-plane handling for Initialize, Passphrase, CreateAccessPoint (public/private), SetAcceptPolicy, SetAdvertiseData, Scan, Connect (public/private), Reject, Disconnect, and Ping. It emits Initialize/Connected/SyncNetwork/ScanReply/ScanReplyEnd/NetworkError responses. The RyuLDN proxy packet family (ProxyConfig/ProxyConnect/ProxyConnectReply/ProxyData/ProxyDisconnect and external proxy negotiation) is recognized but deliberately not forwarded until the separate proxy phase is implemented.
 
 The Ryubing reference implementation is the protocol oracle for packet IDs, packed structure layouts, field sizes, and lifecycle behavior: https://github.com/Ryubing/LdnServer
 
-### Phase 2 — matchmaking and room state
+### Phase 2 — complete matchmaking and room state
 
 - Key rooms by game/title identity and session identity.
 - Filter scans by local communication ID, scene ID, session ID, SSID, and network type.
