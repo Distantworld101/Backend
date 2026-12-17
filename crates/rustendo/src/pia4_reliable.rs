@@ -53,27 +53,83 @@ impl ReliableFrame {
     pub fn is_application_data(&self)->bool { self.flags&0x01!=0 }
 }
 
+const MAX_REASSEMBLED_MESSAGE:usize=1024*1024;
+const MAX_REORDERED_FRAGMENTS:usize=64;
+
 #[derive(Clone,Debug,Default)]
 pub struct ReliableRx {
     stream_id:Option<u8>,
     next_sequence:Option<u16>,
+    pending:std::collections::BTreeMap<u16,ReliableFrame>,
+    assembling:bool,
+    message:Vec<u8>,
 }
 
 impl ReliableRx {
-    /// Accepts only the next contiguous sequence. Gaps are left unacked so the sender
-    /// retransmits them; duplicates receive the current cumulative acknowledgement.
-    pub fn observe(&mut self,frame:&ReliableFrame)->Option<u16> {
+    /// Accepts a reliable stream in sequence order, buffering a bounded number of
+    /// out-of-order fragments and rebuilding application messages split across frames.
+    /// The returned sequence is the next contiguous sequence expected by the sender.
+    pub fn observe_messages(&mut self,frame:&ReliableFrame)->(Option<u16>,Vec<Vec<u8>>) {
         if !frame.is_application_data() || frame.sequence==0 || frame.sequence==u16::MAX {
-            return None;
+            return (None,Vec::new());
         }
-        if self.stream_id.is_some_and(|stream|stream!=frame.stream_id) { return None; }
-        if self.next_sequence.is_none() && frame.flags&0x08==0 { return None; }
-        self.stream_id.get_or_insert(frame.stream_id);
-        let next=self.next_sequence.get_or_insert(frame.sequence);
-        if frame.sequence==*next {
-            *next=next.wrapping_add(1);
+        if self.stream_id.is_some_and(|stream|stream!=frame.stream_id) {
+            return (None,Vec::new());
         }
-        Some(*next)
+        if self.next_sequence.is_none() {
+            self.stream_id=Some(frame.stream_id);
+            // A later fragment may overtake the stream opener. Retain it while waiting
+            // for the initialized first frame at sequence one.
+            self.next_sequence=Some(1);
+        }
+        let next=self.next_sequence.unwrap();
+        let distance=frame.sequence.wrapping_sub(next);
+        if distance>=0x8000 {
+            return (Some(next),Vec::new());
+        }
+        if distance as usize>=MAX_REORDERED_FRAGMENTS {
+            return (Some(next),Vec::new());
+        }
+        if frame.sequence==1 && frame.flags&0x08==0 {
+            return (Some(next),Vec::new());
+        }
+        self.pending.entry(frame.sequence).or_insert_with(||frame.clone());
+
+        let mut completed=Vec::new();
+        loop {
+            let expected=self.next_sequence.unwrap();
+            let Some(part)=self.pending.remove(&expected) else { break; };
+            if part.flags&0x02!=0 {
+                self.message.clear();
+                self.assembling=true;
+            }
+            if self.assembling {
+                if self.message.len().saturating_add(part.payload.len())>MAX_REASSEMBLED_MESSAGE {
+                    self.message.clear();
+                    self.assembling=false;
+                } else {
+                    self.message.extend_from_slice(&part.payload);
+                    if part.flags&0x04!=0 {
+                        completed.push(std::mem::take(&mut self.message));
+                        self.assembling=false;
+                    }
+                }
+            }
+            let following=expected.wrapping_add(1);
+            if following==0 || following==u16::MAX {
+                self.pending.clear();
+                self.next_sequence=None;
+                self.stream_id=None;
+                break;
+            }
+            self.next_sequence=Some(following);
+        }
+        (self.next_sequence,completed)
+    }
+
+    /// Compatibility helper for callers which only need the cumulative ACK.
+    pub fn observe(&mut self,frame:&ReliableFrame)->Option<u16> {
+        self.observe_messages(frame).0
     }
 }
 
@@ -156,6 +212,29 @@ mod tests {
         assert_eq!(rx.observe(&three),Some(4));
         let wrong_stream=ReliableFrame::parse(&data(9,4,b"d")).unwrap();
         assert_eq!(rx.observe(&wrong_stream),None);
+    }
+
+    #[test]
+    fn reassembles_fragments_in_sequence_order_when_the_last_arrives_first() {
+        let mut rx=ReliableRx::default();
+        let last=ReliableFrame::parse(&data_with_flags(4,2,0x15,b"world")).unwrap();
+        let first=ReliableFrame::parse(&data_with_flags(4,1,0x0b,b"hello ")).unwrap();
+        let (ack,done)=rx.observe_messages(&last);
+        assert_eq!(ack,Some(1));
+        assert!(done.is_empty());
+        let (ack,done)=rx.observe_messages(&first);
+        assert_eq!(ack,Some(3));
+        assert_eq!(done,vec![b"hello world".to_vec()]);
+    }
+
+    fn data_with_flags(stream:u8,seq:u16,flags:u8,body:&[u8])->Vec<u8>{
+        let mut v=vec![flags,stream];
+        v.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        v.extend_from_slice(&seq.to_be_bytes());
+        v.extend_from_slice(&1u16.to_be_bytes());
+        v.push(0);
+        v.extend_from_slice(body);
+        v
     }
 
     #[test]
