@@ -358,6 +358,15 @@ pub(crate) mod tests {
         assert_eq!(p.encode(), syn);
     }
 
+    #[test]
+    fn pia_keepalive_is_acknowledged() {
+        let mut s = ServerConn::new(ACNH_KEY, 0, None);
+        let packet = client_packet(PacketType::PiaKeepalive, flags::NEED_ACK, 9, Options::default(), &[]);
+        s.handle(&packet).unwrap();
+        let ack = Packet::decode(&s.take_outgoing()[0]).unwrap().0;
+        assert_eq!((ack.kind, ack.flags, ack.sequence_id), (PacketType::PiaKeepalive, flags::ACK, 9));
+    }
+
     /// Runs the captured auth-server exchange shape against `ServerConn`.
     #[test]
     fn handshake_data_ping_disconnect() {
