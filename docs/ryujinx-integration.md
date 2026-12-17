@@ -32,7 +32,7 @@ The RyuLDN framing contract, as implemented by the Ryubing LdnServer reference, 
 - Support fragmented TCP reads and multiple complete packets in one read.
 - Reject invalid magic/version, oversized payloads, and malformed packet payloads.
 
-The initial server implements TCP framing and control-plane handling for Initialize, Passphrase, CreateAccessPoint (public/private), SetAcceptPolicy, SetAdvertiseData, Scan, Connect (public/private), Reject, Disconnect, and Ping. It emits Initialize/Connected/SyncNetwork/ScanReply/ScanReplyEnd/NetworkError responses. The RyuLDN proxy packet family (ProxyConfig/ProxyConnect/ProxyConnectReply/ProxyData/ProxyDisconnect and external proxy negotiation) is recognized but deliberately not forwarded until the separate proxy phase is implemented.
+The server implements TCP framing and control-plane handling for Initialize, Passphrase, CreateAccessPoint (public/private), SetAcceptPolicy, SetAdvertiseData, Scan, Connect (public/private), Reject, Disconnect, and Ping. It emits Initialize/Connected/SyncNetwork/ScanReply/ScanReplyEnd/NetworkError responses and assigns each member a virtual proxy address through ProxyConfig. The server-proxy packet family (ProxyConnect/ProxyConnectReply/ProxyData/ProxyDisconnect) is routed within the joined room only. Claimed source addresses are checked against the sender's assigned node IP, ProxyData lengths and TCP/UDP protocol values are validated, and proxy connection state is cleared when a member leaves. External/direct P2P negotiation remains disabled; clients use the deterministic master-server proxy path.
 
 The Ryubing reference implementation is the protocol oracle for packet IDs, packed structure layouts, field sizes, and lifecycle behavior: https://github.com/Ryubing/LdnServer
 
@@ -47,11 +47,11 @@ The Ryubing reference implementation is the protocol oracle for packet IDs, pack
 
 ### Phase 3 — game packet proxy
 
-Implement the RyuLDN proxy packet family (proxy configuration, connect, connect reply, data, disconnect) and route packets only between members of the same room. Validate claimed source addresses and prevent one client from impersonating another. Support both direct P2P and server-proxy paths; begin with server-proxy because it is deterministic for CI and NATed clients.
+Implemented the master-server proxy path for ProxyConnect, ProxyConnectReply, ProxyData, and ProxyDisconnect. Packets are scoped to room membership, and disconnect cleanup notifies the remaining endpoint. Direct P2P/external proxy negotiation is intentionally disabled so the same route works for NATed clients.
 
 ### Phase 4 — bridge into the existing Sword Pia host
 
-Only after phases 1–3 pass protocol tests, bridge each RyuLDN room to the existing Sword LDN/Pia station layer. Keep room identity, virtual IP/node identity, and Pia station identity consistently mapped. Avoid double-forwarding when direct P2P is selected.
+Sword rooms are detected by the Sword local communication ID and receive a per-room Pia v4 bridge. The bridge derives the session key from the room's advertisement, assigns loopback-only UDP endpoints to RyuLDN members, and feeds authenticated Pia datagrams into the existing `Pia4Host`. Pia replies and relayed packets are wrapped back into RyuLDN ProxyData frames. The room owner is represented by the existing Pia host identity; joined clients are seated as Pia stations. Non-Sword rooms continue to use ordinary room-scoped proxy forwarding. The Switch `ldn-mitm` listener remains a separate command and is not modified.
 
 ### Phase 5 — two-client emulator verification
 
