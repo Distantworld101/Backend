@@ -336,8 +336,13 @@ async fn create_room(
         send_network_error(tx, ERR_CONNECT_FAILURE);
         return Ok(());
     }
-    leave_room(client, state).await;
     let user_offset = if private { 0x64 } else { 0x44 };
+    let minimum_len = if private { 0xdc } else { 0xbc };
+    if payload.len() < minimum_len {
+        send_network_error(tx, ERR_UNKNOWN);
+        return Ok(());
+    }
+    leave_room(client, state).await;
     client.name.copy_from_slice(&payload[user_offset..user_offset + 33]);
     let (info, session, _security_passphrase) = match make_network_info(payload, private, &client.name, &client.mac) {
         Ok(v) => v,
