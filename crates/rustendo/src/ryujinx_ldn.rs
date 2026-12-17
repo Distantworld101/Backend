@@ -411,7 +411,8 @@ async fn create_room(
         return Ok(());
     }
     let user_offset = if private { 0x64 } else { 0x44 };
-    let minimum_len = if private { 0xdc } else { 0xbc };
+    let advertise_at = if private { 0xdc } else { 0xbc };
+    let minimum_len = advertise_at;
     if payload.len() < minimum_len {
         send_network_error(tx, ERR_UNKNOWN);
         return Ok(());
