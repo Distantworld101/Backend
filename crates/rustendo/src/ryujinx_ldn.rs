@@ -207,7 +207,7 @@ fn make_network_info(
     }
 
     let mut session_id = if private {
-        request.get(0x34..0x44).context("private AP missing session ID")?.try_into()?
+        request.get(0x54..0x64).context("private AP missing session ID")?.try_into()?
     } else {
         random_bytes::<16>()
     };
@@ -395,22 +395,30 @@ async fn scan_rooms(
 async fn connect_room(
     client: &mut Client,
     payload: &[u8],
+    private: bool,
     tx: &mpsc::UnboundedSender<Vec<u8>>,
     state: &Arc<Mutex<ServerState>>,
 ) -> Result<()> {
     const USER_OFFSET: usize = 0x44;
     const VERSION_OFFSET: usize = 0x74;
     const NETWORK_INFO_OFFSET: usize = 0x7c;
-    if !client.initialized || payload.len() != 0x4fc {
+    let expected_len = if private { 0xbc } else { 0x4fc };
+    if !client.initialized || payload.len() != expected_len {
         send_network_error(tx, ERR_CONNECT_FAILURE);
         return Ok(());
     }
     leave_room(client, state).await;
+    let (user_offset, version_offset, session): (usize, usize, [u8; 16]) = if private {
+        let session = payload[0x54..0x64].try_into()?;
+        (0x64, 0x94, session)
+    } else {
+        let requested_info = &payload[NETWORK_INFO_OFFSET..NETWORK_INFO_OFFSET + NETWORK_INFO_SIZE];
+        let session = requested_info[NETWORK_ID_SESSION..NETWORK_ID_SESSION + 16].try_into()?;
+        (USER_OFFSET, VERSION_OFFSET, session)
+    };
     let mut name = [0u8; 33];
-    name.copy_from_slice(&payload[USER_OFFSET..USER_OFFSET + 33]);
-    let version = u32::from_le_bytes(payload[VERSION_OFFSET..VERSION_OFFSET + 4]) as u16;
-    let requested_info = &payload[NETWORK_INFO_OFFSET..NETWORK_INFO_OFFSET + NETWORK_INFO_SIZE];
-    let session: [u8; 16] = requested_info[NETWORK_ID_SESSION..NETWORK_ID_SESSION + 16].try_into()?;
+    name.copy_from_slice(&payload[user_offset..user_offset + 33]);
+    let version = u32::from_le_bytes(payload[version_offset..version_offset + 4].try_into()?) as u16;
 
     let mut state = state.lock().await;
     let Some(room) = state.rooms.get_mut(&session) else {
@@ -491,7 +499,8 @@ async fn handle_packet(
         CREATE_ACCESS_POINT => create_room(client, &packet.payload, false, tx, state).await?,
         CREATE_ACCESS_POINT_PRIVATE => create_room(client, &packet.payload, true, tx, state).await?,
         SCAN => scan_rooms(client, &packet.payload, tx, state).await?,
-        CONNECT | CONNECT_PRIVATE => connect_room(client, &packet.payload, tx, state).await?,
+        CONNECT => connect_room(client, &packet.payload, false, tx, state).await?,
+        CONNECT_PRIVATE => connect_room(client, &packet.payload, true, tx, state).await?,
         SET_ACCEPT_POLICY => {
             if packet.payload.len() != 1 {
                 send_network_error(tx, ERR_UNKNOWN);
@@ -603,10 +612,15 @@ async fn serve_client(stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<Serv
             Ok(packets) => packets,
             Err(error) => break Err(error),
         };
+        let mut packet_error = None;
         for packet in packets {
             if let Err(error) = handle_packet(&mut client, packet, &tx, &state).await {
-                break Err(error);
+                packet_error = Some(error);
+                break;
             }
+        }
+        if let Some(error) = packet_error {
+            break Err(error);
         }
         if decoder.buffered_len() > MAX_PACKET_SIZE {
             break Err(anyhow::anyhow!("RyuLDN frame buffer exceeded limit"));
