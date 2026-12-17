@@ -339,7 +339,9 @@ impl Pia4Host {
         let targets=relay_targets(&self.stations,sender_ip,message.destination,
             message.protocol,message.port,&reliable_destinations);
         let to_host=sender_ip!=self.host_ip && self.host_remote.is_some()
-            && (message.destination==0 || message.destination==self.host_constant);
+            && (message.destination==0 || message.destination==self.host_constant
+                || reliable_destinations.contains(&self.host_constant)
+                || (message.protocol==MESH_PROTOCOL && message.port==1 && message.destination&1!=0));
         if targets.is_empty() && !to_host {
             tracing::trace!(%sender_ip, mode=?self.mode, destination=message.destination, protocol=message.protocol,
                 "Pia relay has no matching peer");
