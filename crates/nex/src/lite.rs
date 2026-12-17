@@ -299,7 +299,7 @@ impl ServerConn {
                 }
                 Ok(false)
             }
-            PacketType::Ping => {
+            PacketType::Ping | PacketType::PiaKeepalive => {
                 if p.flags & flags::NEED_ACK != 0 {
                     self.reply(&p, flags::ACK, Options::default(), Vec::new());
                 }
