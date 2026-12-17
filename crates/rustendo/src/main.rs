@@ -14,6 +14,7 @@ mod presence;
 mod pokemon_sword;
 mod pokemon_sword_modes;
 mod ldn_mitm;
+mod ryu_ldn;
 mod pia4;
 mod pia4_host;
 mod pia4_reliable;
@@ -25,7 +26,7 @@ mod sni_router;
 use rustendo_common::{datastore, http, keys, store, util};
 use rustendo_acnh as acnh_api; // crates/acnh
 
-const USAGE: &str = "usage: rustendo <sni-router|nncs|dauth|account|scsi|all|nex-auth|nex-secure|acnh-api|npln|ldn-mitm|acnh-import-designs <folder>|acnh-import-dream <folder>|acnh-extract <romfs> [out]>";
+const USAGE: &str = "usage: rustendo <sni-router|nncs|dauth|account|scsi|all|nex-auth|nex-secure|acnh-api|npln|ldn-mitm|ryu-ldn|acnh-import-designs <folder>|acnh-import-dream <folder>|acnh-extract <romfs> [out]>";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -46,6 +47,8 @@ async fn main() -> anyhow::Result<()> {
         Some("acnh-api") => acnh_api::run().await,
         // Sword local wireless is LDN/Pia and deliberately does not use NEX auth.
         Some("ldn-mitm") => ldn_mitm::run().await,
+        // Ryubing emulator matchmaking uses RLDN v1, not the Switch ldn_mitm/Pia wire protocol.
+        Some("ryu-ldn") => ryu_ldn::run().await,
         // Not part of `all`: it needs its own certificate (NPLN_CERT_FILE/KEY_FILE).
         Some("npln") => npln::run().await,
         Some("acnh-import-designs") => acnh_api::import_designs().await,
