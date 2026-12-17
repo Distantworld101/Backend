@@ -5,6 +5,13 @@ alongside its existing title servers. The integration is opt-in and uses the
 shared Rust NEX implementation; it does not embed or vendor the separately
 licensed Go reference server.
 
+> **Reference caveat:** the linked repository's README describes SSBU, but its
+> `main.go` and monitoring dashboard still contain Mario Kart 8 labels and
+> assumptions. Consequently, this integration only adopts the narrow SSBU
+> initialization and Pia keepalive observations; it does not assume the
+> reference server's embedded access key, title settings, or hostnames are
+> valid for SSBU. Those values must be independently verified.
+
 ## Current implementation
 
 - Uses the shared NEX ticket-granting and secure-connection services.
