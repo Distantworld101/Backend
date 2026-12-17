@@ -259,6 +259,8 @@ struct Room {
     passphrase: String,
     members: BTreeMap<u64, Member>,
     proxy_connections: BTreeSet<ProxyInfo>,
+    bridge_slot: u8,
+    pia_bridge: Option<crate::ryujinx_pia_bridge::Pia4Bridge>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -308,6 +310,20 @@ fn proxy_disconnect_payload(info: ProxyInfo, reason: i32) -> Vec<u8> {
 #[derive(Default)]
 struct ServerState {
     rooms: HashMap<[u8; 16], Room>,
+    next_bridge_slot: u8,
+}
+
+fn allocate_bridge_slot(state: &mut ServerState) -> Result<u8> {
+    let first = state.next_bridge_slot;
+    loop {
+        state.next_bridge_slot = state.next_bridge_slot.wrapping_add(1);
+        if state.next_bridge_slot == 0 { state.next_bridge_slot = 1; }
+        let candidate = state.next_bridge_slot;
+        if !state.rooms.values().any(|room| room.bridge_slot == candidate) {
+            return Ok(candidate);
+        }
+        if state.next_bridge_slot == first { bail!("RyuLDN Sword bridge room address pool exhausted"); }
+    }
 }
 
 struct Client {
@@ -347,6 +363,7 @@ async fn leave_room(client: &mut Client, state: &Arc<Mutex<ServerState>>) {
     let mut state = state.lock().await;
     let Some(room) = state.rooms.get_mut(&session) else { return; };
     let leaving = room.members.get(&client.id).map(|m| ip_value(node_ip(m.node_id)));
+    if let Some(bridge) = room.pia_bridge.as_mut() { bridge.remove_member(client.id); }
     if let Some(leaving_ip) = leaving {
         let affected: Vec<ProxyInfo> = room.proxy_connections.iter().copied()
             .filter(|link| link.source_ip == leaving_ip || link.dest_ip == leaving_ip).collect();
@@ -411,7 +428,21 @@ async fn create_room(
     };
     let mut members = BTreeMap::new();
     members.insert(client.id, Member { tx: tx.clone(), node_id: 0 });
-    let room = Room { info: info.clone(), owner: client.id, passphrase: client.passphrase.clone(), members, proxy_connections: BTreeSet::new() };
+    let local_comm_id = u64::from_le_bytes(info[0..8].try_into()?);
+    let is_sword = local_comm_id == crate::pokemon_sword_modes::LOCAL_COMMUNICATION_ID;
+    let bridge_slot = if is_sword {
+        allocate_bridge_slot(&mut state.lock().await)?
+    } else { 0 };
+    let advertise = &payload[advertise_at..];
+    let pia_bridge = if is_sword {
+        Some(crate::ryujinx_pia_bridge::Pia4Bridge::new(
+            client.id, client.mac, tx.clone(), bridge_slot, advertise,
+        ).await?)
+    } else { None };
+    let room = Room {
+        info: info.clone(), owner: client.id, passphrase: client.passphrase.clone(), members,
+        proxy_connections: BTreeSet::new(), bridge_slot, pia_bridge,
+    };
     state.lock().await.rooms.insert(session, room);
     client.room = Some(session);
     send_to(&Member { tx: tx.clone(), node_id: 0 }, PROXY_CONFIG, &proxy_config(0));
@@ -515,6 +546,9 @@ async fn connect_room(
     put_node(&mut room.info, index, &client.name, &client.mac, version);
     room.info[LDN_NODE_COUNT] = room.info[LDN_NODE_COUNT].saturating_add(1);
     room.members.insert(client.id, node);
+    if let Some(bridge) = room.pia_bridge.as_mut() {
+        bridge.add_member(client.id, index, client.mac, tx.clone()).await?;
+    }
     client.room = Some(session);
 
     let info = room.info.clone();
@@ -564,6 +598,13 @@ async fn route_proxy_packet(
     };
     if targets.is_empty() { return Ok(()); }
 
+    if packet_type == PROXY_DATA {
+        if let Some(bridge) = room.pia_bridge.as_mut() {
+            if bridge.handle_proxy_data(client.id, info.protocol, info.source_port, &payload[20..]).await? {
+                return Ok(());
+            }
+        }
+    }
     let mut forwarded = payload.to_vec();
     info.write(&mut forwarded[..16]);
     match packet_type {
@@ -770,6 +811,21 @@ pub(crate) async fn run() -> Result<()> {
         .with_context(|| format!("bind RyuLDN TCP listener {bind}:{port}"))?;
     let state = Arc::new(Mutex::new(ServerState::default()));
     let next_id = Arc::new(AtomicU64::new(1));
+    let bridge_tick_state = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
+        loop {
+            tick.tick().await;
+            let mut state = bridge_tick_state.lock().await;
+            for room in state.rooms.values_mut() {
+                if let Some(bridge) = room.pia_bridge.as_mut() {
+                    if let Err(error) = bridge.tick().await {
+                        tracing::debug!(error=%error,"RyuLDN Sword Pia bridge tick failed");
+                    }
+                }
+            }
+        }
+    });
     tracing::info!(%bind,port,"RyuLDN matchmaking TCP listener ready");
 
     loop {
