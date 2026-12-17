@@ -825,7 +825,7 @@ async fn serve_client(stream: TcpStream, peer: SocketAddr, state: Arc<Mutex<Serv
     result
 }
 
-/// Run the RyuLDN TCP matchmaking listener. Game datagram proxying is deliberately separate.
+/// Run the RyuLDN TCP matchmaking listener and its room-scoped proxy/Pia bridge.
 pub(crate) async fn run() -> Result<()> {
     let bind = std::env::var("RYUJINX_LDN_BIND").unwrap_or_else(|_| "0.0.0.0".into());
     let port: u16 = std::env::var("RYUJINX_LDN_PORT")
