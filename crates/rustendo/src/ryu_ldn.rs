@@ -5,7 +5,7 @@
 //! the RyuLDN P2P proxy/NAT traversal packet family.
 use anyhow::{bail, Context};
 use std::{collections::BTreeMap, net::{IpAddr, Ipv4Addr, SocketAddr}, sync::Arc};
-use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, sync::{mpsc, Mutex}};
+use tokio::{io::{AsyncRead, AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, sync::{mpsc, Mutex}};
 
 const MAGIC: u32 = u32::from_le_bytes(*b"RLDN");
 const VERSION: u8 = 1;
@@ -52,7 +52,7 @@ fn packet(kind: u8, data: &[u8]) -> anyhow::Result<Vec<u8>> {
     Ok(out)
 }
 
-async fn read_packet(stream: &mut TcpStream) -> anyhow::Result<(u8, Vec<u8>)> {
+async fn read_packet<R: AsyncRead + Unpin>(stream: &mut R) -> anyhow::Result<(u8, Vec<u8>)> {
     let mut h = [0u8; HEADER];
     stream.read_exact(&mut h).await.context("read RyuLDN header")?;
     if u32::from_le_bytes(h[0..4].try_into()?) != MAGIC { bail!("invalid RyuLDN magic"); }
@@ -123,6 +123,15 @@ fn leave_room(state: &mut State, sid: [u8;16], peer_id: u64, node: usize) {
 
 async fn client(mut socket: TcpStream, peer_addr: SocketAddr, state: Arc<Mutex<State>>) -> anyhow::Result<()> {
     let (mut reader, mut writer) = socket.into_split();
+    let (incoming_tx, mut incoming_rx) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
+    tokio::spawn(async move {
+        loop {
+            match read_packet(&mut reader).await {
+                Ok(packet) => if incoming_tx.send(packet).is_err() { break; },
+                Err(_) => break,
+            }
+        }
+    });
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let mut peer_id = 0u64;
     let mut my_room: Option<[u8;16]> = None;
@@ -133,8 +142,8 @@ async fn client(mut socket: TcpStream, peer_addr: SocketAddr, state: Arc<Mutex<S
 
     loop {
         tokio::select! {
-            incoming = read_packet(&mut reader) => {
-                let (kind, data) = match incoming { Ok(packet) => packet, Err(_) => break };
+            incoming = incoming_rx.recv() => {
+                let (kind, data) = match incoming { Some(packet) => packet, None => break };
                 match kind {
                     INITIALIZE => {
                         if data.len() < 22 { bail!("short RyuLDN Initialize"); }
