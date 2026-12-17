@@ -99,6 +99,7 @@ fn refresh_count(info: &mut [u8]) {
 fn room_snapshot(info: &[u8]) -> Vec<u8> { info.to_vec() }
 
 async fn client(mut socket: TcpStream, peer_addr: SocketAddr, state: Arc<Mutex<State>>) -> anyhow::Result<()> {
+    let (mut reader, mut writer) = socket.into_split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let mut peer_id = 0u64;
     let mut my_room: Option<[u8;16]> = None;
@@ -106,11 +107,10 @@ async fn client(mut socket: TcpStream, peer_addr: SocketAddr, state: Arc<Mutex<S
     let mut passphrase = String::new();
     let mut my_mac = [0u8;6];
     let mut my_node = 0usize;
-    let mut outbound = Vec::<u8>::new();
 
     loop {
         tokio::select! {
-            incoming = read_packet(&mut socket) => {
+            incoming = read_packet(&mut reader) => {
                 let (kind, data) = match incoming { Ok(packet) => packet, Err(_) => break };
                 match kind {
                     INITIALIZE => {
@@ -228,7 +228,7 @@ async fn client(mut socket: TcpStream, peer_addr: SocketAddr, state: Arc<Mutex<S
             }
             outgoing = rx.recv() => {
                 match outgoing {
-                    Some(bytes) => { socket.write_all(&bytes).await.context("write RyuLDN packet")?; }
+                    Some(bytes) => { writer.write_all(&bytes).await.context("write RyuLDN packet")?; }
                     None => break,
                 }
             }
